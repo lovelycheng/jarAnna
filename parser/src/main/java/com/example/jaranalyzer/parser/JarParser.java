@@ -1,10 +1,15 @@
 package com.example.jaranalyzer.parser;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import java.io.*;
 import java.util.*;
 import java.util.jar.*;
 
 public class JarParser {
+
+    private static final Logger log = LoggerFactory.getLogger(JarParser.class);
 
     public List<byte[]> parseJarFile(String jarPath, String targetDirectory) throws IOException {
         List<byte[]> classFiles = new ArrayList<>();
@@ -64,7 +69,7 @@ public class JarParser {
             while (entries.hasMoreElements()) {
                 JarEntry entry = entries.nextElement();
                 String entryName = entry.getName();
-                
+                log.info("entryName = {}" , entryName);
                 // 检查是否是目标目录下的class文件
                 if (entryName.startsWith(targetDirectory) && entryName.endsWith(".class") && !entry.isDirectory()) {
                     try (InputStream inputStream = jarFile.getInputStream(entry);

@@ -53,10 +53,6 @@ public class DataStorageService {
      * @param jarInfo jar包信息
      */
     public void storeJarInfo(JarInfo jarInfo) {
-        // 为jarInfo生成唯一ID（如果没有的话）
-        if (jarInfo.getJarId() == null || jarInfo.getJarId().isEmpty()) {
-            jarInfo.setJarId(CommonUtils.generateUUID());
-        }
         jarInfoRepository.save(jarInfo);
     }
 

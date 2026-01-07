@@ -3,38 +3,44 @@ package com.example.jaranalyzer.parser;
 import com.example.jaranalyzer.model.ClassInfo;
 import com.example.jaranalyzer.model.MethodCall;
 import com.example.jaranalyzer.model.MethodInfo;
+import com.google.gson.Gson;
 import org.objectweb.asm.*;
+import org.springframework.util.DigestUtils;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 public class ClassParser {
 
+    public static final List<String> IGNORE_NAME = Arrays.asList("<init>", "<clinit>");
+
+
     public ClassInfo parseClass(byte[] classBytes) {
         ClassReader classReader = new ClassReader(classBytes);
         ClassInfoCollector classInfoCollector = new ClassInfoCollector();
-        
+
         // 使用ASM的ClassReader来解析class文件
         classReader.accept(classInfoCollector, 0);
-        
+
         return classInfoCollector.getClassInfo();
     }
 
     public List<MethodInfo> parseMethods(byte[] classBytes) {
         ClassReader classReader = new ClassReader(classBytes);
         MethodInfoCollector methodInfoCollector = new MethodInfoCollector();
-        
+
         classReader.accept(methodInfoCollector, 0);
-        
+
         return methodInfoCollector.getMethodInfos();
     }
 
     public List<MethodCall> parseMethodCalls(byte[] classBytes, String jarId, String version) {
         ClassReader classReader = new ClassReader(classBytes);
         MethodCallCollector methodCallCollector = new MethodCallCollector(jarId, version);
-        
+
         classReader.accept(methodCallCollector, 0);
-        
+
         return methodCallCollector.getMethodCalls();
     }
 
@@ -58,13 +64,14 @@ public class ClassParser {
             classInfo.setPackageName(packageName);
             classInfo.setClassName(className);
             classInfo.setSuperClassName(superName != null ? superName.replace('/', '.') : null);
-            
+
             if (interfaces != null) {
                 for (int i = 0; i < interfaces.length; i++) {
                     interfaces[i] = interfaces[i].replace('/', '.');
                 }
             }
-            classInfo.setInterfaces(interfaces);
+            Gson gson = new Gson();
+            classInfo.setInterfaces(gson.toJson(interfaces));
 
             // 设置类的修饰符
             classInfo.setInterface((access & Opcodes.ACC_INTERFACE) != 0);
@@ -93,10 +100,14 @@ public class ClassParser {
 
         @Override
         public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
+            if (IGNORE_NAME.contains(name)) {
+                return null;
+            }
             MethodInfo methodInfo = new MethodInfo();
             methodInfo.setMethodName(name);
             methodInfo.setSignature(descriptor);
             methodInfo.setFullClassName(fullClassName);
+            methodInfo.setMethodId(DigestUtils.md5DigestAsHex(methodInfo.getSignature().getBytes()));
 
             // 解析访问修饰符
             if ((access & Opcodes.ACC_PUBLIC) != 0) {
@@ -122,7 +133,8 @@ public class ClassParser {
             for (int i = 0; i < argumentTypes.length; i++) {
                 parameterTypes[i] = argumentTypes[i].getClassName();
             }
-            methodInfo.setParameterTypes(parameterTypes);
+            Gson gson = new Gson();
+            methodInfo.setParameterTypes(gson.toJson(parameterTypes));
 
             Type returnType = Type.getReturnType(descriptor);
             methodInfo.setReturnType(returnType.getClassName());
@@ -160,7 +172,7 @@ public class ClassParser {
         public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
             this.currentMethodName = name;
             this.currentMethodSignature = descriptor;
-            
+
             // 使用MethodVisitor来解析方法体中的指令
             return new MethodVisitor(Opcodes.ASM9) {
                 @Override

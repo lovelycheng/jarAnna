@@ -51,7 +51,7 @@ public class CodePackager {
      */
     public List<File> packageMavenProject(File projectDirectory, boolean skipTests) throws IOException, InterruptedException {
         // 构建Maven打包命令
-        StringBuilder mvnCommand = new StringBuilder("mvn clean package");
+        StringBuilder mvnCommand = new StringBuilder("set JAVA_HOME=C:\\Program Files\\Java\\jdk1.8.0_191&C:\\Users\\e-tong.cheng\\Downloads\\apache-maven-3.9.12-bin\\apache-maven-3.9.12\\bin\\mvn clean package");
         if (skipTests) {
             mvnCommand.append(" -DskipTests");
         }

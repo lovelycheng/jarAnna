@@ -25,9 +25,9 @@ public interface HuaweiCloudClient {
      * @param repositoryId 代码仓ID
      * @param branch 分支
      * @param targetDirectory 下载目标目录
-     * @return 下载成功的文件列表
+     * @return 下载成功的文件名
      */
-    List<File> downloadCodeRepository(String repositoryId, String branch, File targetDirectory);
+    File downloadCodeRepository(String repositoryId, String branch, File targetDirectory) throws Exception;
 
     /**
      * 克隆代码仓（使用Git）
