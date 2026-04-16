@@ -80,12 +80,59 @@ public class CommonUtils {
     // 执行系统命令
     public static Process executeCommand(String command, File workingDirectory) throws IOException, InterruptedException {
         ProcessBuilder processBuilder = new ProcessBuilder();
-        processBuilder.command("cmd.exe", "/c", command);
+        
+        // 处理包含环境变量设置的命令（如 "set JAVA_HOME=...&mvn ..."）
+        if (command.contains("&") && command.toLowerCase().contains("set ")) {
+            // 将命令分割为环境变量设置和实际命令
+            String[] parts = command.split("&", 2);
+            if (parts.length == 2) {
+                // 解析环境变量设置
+                String envPart = parts[0].trim();
+                String actualCommand = parts[1].trim();
+                
+                // 处理多个环境变量设置
+                String[] envVars = envPart.split("&");
+                for (String envVar : envVars) {
+                    if (envVar.trim().toLowerCase().startsWith("set ")) {
+                        String[] keyValue = envVar.trim().substring(4).split("=", 2);
+                        if (keyValue.length == 2) {
+                            processBuilder.environment().put(keyValue[0].trim(), keyValue[1].trim());
+                        }
+                    }
+                }
+                
+                // 执行实际命令
+                processBuilder.command("cmd.exe", "/c", actualCommand);
+            } else {
+                processBuilder.command("cmd.exe", "/c", command);
+            }
+        } else {
+            processBuilder.command("cmd.exe", "/c", command);
+        }
+        
         if (workingDirectory != null) {
             processBuilder.directory(workingDirectory);
         }
         processBuilder.redirectErrorStream(true);
-        return processBuilder.start();
+        
+        Process process = processBuilder.start();
+        
+        // 读取输出流，防止进程因缓冲区满而阻塞
+        Thread outputReader = new Thread(() -> {
+            try (java.io.BufferedReader reader = new java.io.BufferedReader(
+                    new java.io.InputStreamReader(process.getInputStream()))) {
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    // 可以选择打印输出，或者记录到日志
+                    System.out.println(line);
+                }
+            } catch (IOException e) {
+                e.printStackTrace();
+            }
+        });
+        outputReader.start();
+        
+        return process;
     }
 
     // 获取文件大小（字节）

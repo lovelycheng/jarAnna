@@ -7,6 +7,6 @@ import org.springframework.stereotype.Repository;
 import java.util.List;
 
 @Repository
-public interface MethodCallRepository extends JpaRepository<MethodCall, String> {
+public interface MethodCallRepository extends JpaRepository<MethodCall, Long> {
     // 可以添加自定义查询方法
 }

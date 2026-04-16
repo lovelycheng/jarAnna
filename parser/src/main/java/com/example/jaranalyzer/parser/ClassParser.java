@@ -5,12 +5,14 @@ import com.example.jaranalyzer.model.MethodCall;
 import com.example.jaranalyzer.model.MethodInfo;
 import com.google.gson.Gson;
 import org.objectweb.asm.*;
+import org.springframework.stereotype.Component;
 import org.springframework.util.DigestUtils;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
+@Component
 public class ClassParser {
 
     public static final List<String> IGNORE_NAME = Arrays.asList("<init>", "<clinit>");
@@ -36,8 +38,12 @@ public class ClassParser {
     }
 
     public List<MethodCall> parseMethodCalls(byte[] classBytes, String jarId, String version) {
+        return parseMethodCalls(classBytes, jarId, version, null);
+    }
+
+    public List<MethodCall> parseMethodCalls(byte[] classBytes, String jarId, String version, String packagePrefix) {
         ClassReader classReader = new ClassReader(classBytes);
-        MethodCallCollector methodCallCollector = new MethodCallCollector(jarId, version);
+        MethodCallCollector methodCallCollector = new MethodCallCollector(jarId, version, packagePrefix);
 
         classReader.accept(methodCallCollector, 0);
 
@@ -156,11 +162,13 @@ public class ClassParser {
         private String currentMethodSignature;
         private String jarId;
         private String version;
+        private String packagePrefix;
 
-        public MethodCallCollector(String jarId, String version) {
+        public MethodCallCollector(String jarId, String version, String packagePrefix) {
             super(Opcodes.ASM9);
             this.jarId = jarId;
             this.version = version;
+            this.packagePrefix = packagePrefix;
         }
 
         @Override
@@ -178,8 +186,16 @@ public class ClassParser {
                 @Override
                 public void visitMethodInsn(int opcode, String owner, String name, String descriptor, boolean isInterface) {
                     // 解析方法调用指令
-                    String callerMethod = currentClassName + "." + currentMethodName + currentMethodSignature;
                     String calleeClass = owner.replace('/', '.');
+                    
+                    // 包名过滤：如果设置了包名前缀，只记录被调用方法也在指定包下的调用
+                    if (packagePrefix != null && !packagePrefix.isEmpty()) {
+                        if (!calleeClass.startsWith(packagePrefix)) {
+                            return;
+                        }
+                    }
+                    
+                    String callerMethod = currentClassName + "." + currentMethodName + currentMethodSignature;
                     String calleeMethod = calleeClass + "." + name + descriptor;
 
                     MethodCall methodCall = new MethodCall();

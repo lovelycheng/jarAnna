@@ -6,7 +6,9 @@ import org.slf4j.LoggerFactory;
 import java.io.*;
 import java.util.*;
 import java.util.jar.*;
+import org.springframework.stereotype.Component;
 
+@Component
 public class JarParser {
 
     private static final Logger log = LoggerFactory.getLogger(JarParser.class);

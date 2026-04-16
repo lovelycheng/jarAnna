@@ -104,8 +104,27 @@ public class CoreService {
     public void analyzeJarFile(File jarFile, String targetDirectory, String version,
                                String repositoryId, String branch) 
             throws IOException {
+        analyzeJarFile(jarFile, targetDirectory, version, repositoryId, branch, "com.smart.cnec.vehicle.admin");
+    }
+
+    /**
+     * 分析单个JAR文件（支持包名过滤）
+     * @param jarFile JAR文件
+     * @param targetDirectory 目标分析目录
+     * @param version 版本号
+     * @param repositoryId 代码仓ID
+     * @param branch 分支
+     * @param packagePrefix 要分析的包名前缀（如 "com.smart"），为null或空表示分析所有类
+     * @throws IOException IO异常
+     */
+    public void analyzeJarFile(File jarFile, String targetDirectory, String version,
+                               String repositoryId, String branch, String packagePrefix) 
+            throws IOException {
         
         System.out.println("开始分析JAR文件: " + jarFile.getName());
+        if (packagePrefix != null && !packagePrefix.isEmpty()) {
+            System.out.println("只分析包名前缀为: " + packagePrefix + " 的类");
+        }
 
         // 1. 创建JAR信息
         JarInfo jarInfo = new JarInfo();
@@ -125,10 +144,24 @@ public class CoreService {
         // 3. 保存JAR信息
         dataStorageService.storeJarInfo(jarInfo);
         
+        int analyzedClassCount = 0;
+        int skippedClassCount = 0;
+        
         // 4. 解析每个类文件
         for (Map.Entry<String, byte[]> entry : classFiles.entrySet()) {
+            
             String className = entry.getKey();
             byte[] classBytes = entry.getValue();
+            
+            // 包名过滤：只分析指定包名前缀的类
+            if (packagePrefix != null && !packagePrefix.isEmpty()) {
+                if (!className.startsWith(packagePrefix)) {
+                    skippedClassCount++;
+                    continue;
+                }
+            }
+            
+            analyzedClassCount++;
             
             // 5. 解析类信息
             ClassInfo classInfo = classParser.parseClass(classBytes);
@@ -142,8 +175,9 @@ public class CoreService {
                 methodInfo.setVersion(version);
             }
             
-            // 7. 解析方法调用链
-            List<MethodCall> methodCalls = classParser.parseMethodCalls(classBytes, jarInfo.getJarId(), version);
+            // 7. 解析方法调用链（传入包名过滤参数）
+            List<MethodCall> methodCalls = classParser.parseMethodCalls(
+                    classBytes, jarInfo.getJarId(), version, packagePrefix);
             
             // 8. 保存类信息
             dataStorageService.storeClassInfo(classInfo);
@@ -156,5 +190,6 @@ public class CoreService {
         }
         
         System.out.println("JAR文件分析完成: " + jarFile.getName());
+        System.out.println("分析类数量: " + analyzedClassCount + ", 跳过类数量: " + skippedClassCount);
     }
 }
