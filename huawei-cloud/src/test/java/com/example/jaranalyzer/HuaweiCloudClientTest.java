@@ -24,7 +24,7 @@ public class HuaweiCloudClientTest {
         String accessKey = "MHS6HNVFKLE5OD4DWVGV";
         String secretKey = "pBc1y8cCV4CtAw94fogONhrqLkFK5zY3OBITromJ";
         String region = "cn-east-3";
-        huaweiCloudClient.init(accessKey, secretKey, region);
+//        huaweiCloudClient.init(accessKey, secretKey, region);
         String repositoryId = "7328337";
         String branch = "release";
         String projectId = "6f744097761e49dfb2ef709cb2482d92";

@@ -12,22 +12,42 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
+/**
+ * 类文件解析器
+ * 使用ASM（Abstract Syntax Machine）框架解析Java字节码文件
+ * 
+ * ASM是一个Java字节码操作和分析框架，可以用来修改已有类或生成新类
+ * 通过ClassReader读取字节码，然后使用ClassVisitor访问者模式逐个解析类结构
+ * 
+ * 核心功能：
+ * 1. 解析类信息（类名、包名、修饰符、接口、父类等）
+ * 2. 解析方法信息（方法名、参数、返回类型、修饰符等）
+ * 3. 解析方法调用关系（通过MethodVisitor分析字节码指令）
+ */
 @Component
 public class ClassParser {
 
     public static final List<String> IGNORE_NAME = Arrays.asList("<init>", "<clinit>");
 
-
+    /**
+     * 解析类信息
+     * @param classBytes 类的字节码数组
+     * @return 解析后的ClassInfo对象
+     */
     public ClassInfo parseClass(byte[] classBytes) {
         ClassReader classReader = new ClassReader(classBytes);
         ClassInfoCollector classInfoCollector = new ClassInfoCollector();
 
-        // 使用ASM的ClassReader来解析class文件
         classReader.accept(classInfoCollector, 0);
 
         return classInfoCollector.getClassInfo();
     }
 
+    /**
+     * 解析方法信息
+     * @param classBytes 类的字节码数组
+     * @return 方法信息列表
+     */
     public List<MethodInfo> parseMethods(byte[] classBytes) {
         ClassReader classReader = new ClassReader(classBytes);
         MethodInfoCollector methodInfoCollector = new MethodInfoCollector();
@@ -37,10 +57,26 @@ public class ClassParser {
         return methodInfoCollector.getMethodInfos();
     }
 
+    /**
+     * 解析方法调用关系（不带包名过滤）
+     * @param classBytes 类的字节码数组
+     * @param jarId JAR包ID
+     * @param version 版本号
+     * @return 方法调用关系列表
+     */
     public List<MethodCall> parseMethodCalls(byte[] classBytes, String jarId, String version) {
         return parseMethodCalls(classBytes, jarId, version, null);
     }
 
+    /**
+     * 解析方法调用关系（带包名过滤）
+     * 通过ASM的MethodVisitor访问方法体中的字节码指令，捕获所有方法调用
+     * @param classBytes 类的字节码数组
+     * @param jarId JAR包ID
+     * @param version 版本号
+     * @param packagePrefix 包名前缀过滤，只记录符合前缀的方法调用
+     * @return 方法调用关系列表
+     */
     public List<MethodCall> parseMethodCalls(byte[] classBytes, String jarId, String version, String packagePrefix) {
         ClassReader classReader = new ClassReader(classBytes);
         MethodCallCollector methodCallCollector = new MethodCallCollector(jarId, version, packagePrefix);
@@ -50,7 +86,10 @@ public class ClassParser {
         return methodCallCollector.getMethodCalls();
     }
 
-    // 收集类信息的ClassVisitor
+    /**
+     * 类信息收集器
+     * 继承ClassVisitor，使用访问者模式收集类级别的信息
+     */
     private static class ClassInfoCollector extends ClassVisitor {
         private ClassInfo classInfo = new ClassInfo();
 
@@ -90,7 +129,10 @@ public class ClassParser {
         }
     }
 
-    // 收集方法信息的ClassVisitor
+    /**
+     * 方法信息收集器
+     * 继承ClassVisitor，通过visitMethod方法收集每个方法的详细信息
+     */
     private static class MethodInfoCollector extends ClassVisitor {
         private List<MethodInfo> methodInfos = new ArrayList<>();
         private String fullClassName;
@@ -154,7 +196,11 @@ public class ClassParser {
         }
     }
 
-    // 收集方法调用信息的ClassVisitor和MethodVisitor
+    /**
+     * 方法调用关系收集器
+     * 继承ClassVisitor，内部类MethodVisitor用于收集方法体内的字节码指令
+     * 通过visitMethodInsn捕获所有方法调用指令（INVOKEVIRTUAL、INVOKESTATIC等）
+     */
     private static class MethodCallCollector extends ClassVisitor {
         private List<MethodCall> methodCalls = new ArrayList<>();
         private String currentClassName;

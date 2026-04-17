@@ -16,7 +16,7 @@ public class CodePackageTest {
 
     @Test
     public void mvnCleanInstall() throws IOException, InterruptedException {
-        List<File> jarFiles = codePackager.packageMavenProject(new File("C:\\Users\\e-tong.cheng\\AppData\\Local\\Temp\\TestGitRepository9369347204236311367\\"),true);
+        List<File> jarFiles = codePackager.packageMavenProject(new File("C:\\Users\\e-tong.cheng\\AppData\\Local\\Temp\\Temp7997409736490415048"),true);
     }
 
 }

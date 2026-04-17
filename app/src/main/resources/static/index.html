@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JAR Analyzer - HTTP接口文档</title>
+    <!-- Element Plus CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/element-plus/dist/index.css">
+    <!-- AntV G6 -->
+    <script src="https://gw.alipayobjects.com/os/lib/antv/g6/4.8.24/dist/g6.min.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        
+        body {
+            font-family: 'Helvetica Neue', Helvetica, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', Arial, sans-serif;
+            background-color: #f5f7fa;
+        }
+        
+        #app {
+            min-height: 100vh;
+        }
+        
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 20px 0;
+            box-shadow: 0 2px 12px rgba(0, 0, 0, 0.1);
+        }
+        
+        .header h1 {
+            font-size: 28px;
+            margin: 0;
+            font-weight: 600;
+        }
+        
+        .header p {
+            margin: 8px 0 0;
+            opacity: 0.9;
+            font-size: 14px;
+        }
+        
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        
+        .search-bar {
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            box-shadow: 0 2px 12px rgba(0, 0, 0, 0.05);
+            margin-bottom: 20px;
+        }
+        
+        .interface-card {
+            margin-bottom: 16px;
+            transition: all 0.3s;
+        }
+        
+        .interface-card:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 16px rgba(0, 0, 0, 0.1);
+        }
+        
+        .method-tag {
+            font-weight: 600;
+            margin-right: 8px;
+        }
+        
+        .method-get {
+            background-color: #61affe;
+        }
+        
+        .method-post {
+            background-color: #49cc90;
+        }
+        
+        .method-put {
+            background-color: #fca130;
+        }
+        
+        .method-delete {
+            background-color: #f93e3e;
+        }
+        
+        .interface-info {
+            display: flex;
+            align-items: center;
+            margin-bottom: 12px;
+        }
+        
+        .interface-path {
+            font-size: 16px;
+            font-weight: 500;
+            color: #333;
+            margin-left: 8px;
+        }
+        
+        .interface-desc {
+            color: #666;
+            font-size: 14px;
+            line-height: 1.6;
+        }
+        
+        .call-chain-container {
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            margin-top: 20px;
+        }
+        
+        .call-chain-title {
+            font-size: 18px;
+            font-weight: 600;
+            margin-bottom: 16px;
+            color: #333;
+        }
+        
+        .call-chain-graph {
+            width: 100%;
+            height: 400px;
+            border: 1px solid #e4e7ed;
+            border-radius: 4px;
+            background: #fafafa;
+        }
+        
+        .loading-container {
+            text-align: center;
+            padding: 40px;
+        }
+        
+        .empty-state {
+            text-align: center;
+            padding: 60px 20px;
+            color: #909399;
+        }
+        
+        .empty-state i {
+            font-size: 48px;
+            margin-bottom: 16px;
+        }
+        
+        .stats-card {
+            background: white;
+            padding: 20px;
+            border-radius: 8px;
+            margin-bottom: 20px;
+            display: flex;
+            justify-content: space-around;
+        }
+        
+        .stat-item {
+            text-align: center;
+        }
+        
+        .stat-number {
+            font-size: 32px;
+            font-weight: 600;
+            color: #409eff;
+        }
+        
+        .stat-label {
+            font-size: 14px;
+            color: #909399;
+            margin-top: 8px;
+        }
+    </style>
+</head>
+<body>
+    <div id="app">
+        <!-- Header -->
+        <div class="header">
+            <div class="container">
+                <h1>🔍 JAR Analyzer - HTTP接口文档</h1>
+                <p>代码分析与接口调用链路可视化平台</p>
+            </div>
+        </div>
+        
+        <div class="container">
+            <!-- Stats Cards -->
+            <div class="stats-card" v-if="interfaces.length > 0">
+                <div class="stat-item">
+                    <div class="stat-number">{{ interfaces.length }}</div>
+                    <div class="stat-label">总接口数</div>
+                </div>
+                <div class="stat-item">
+                    <div class="stat-number">{{ versions.length }}</div>
+                    <div class="stat-label">版本数</div>
+                </div>
+                <div class="stat-item">
+                    <div class="stat-number">{{ filteredInterfaces.length }}</div>
+                    <div class="stat-label">当前显示</div>
+                </div>
+            </div>
+            
+            <!-- Search Bar -->
+            <div class="search-bar">
+                <el-row :gutter="20">
+                    <el-col :span="8">
+                        <el-input
+                            v-model="searchKeyword"
+                            placeholder="搜索接口名称或类名"
+                            prefix-icon="el-icon-search"
+                            clearable
+                            @input="handleSearch">
+                        </el-input>
+                    </el-col>
+                    <el-col :span="8">
+                        <el-select
+                            v-model="selectedVersion"
+                            placeholder="选择版本"
+                            clearable
+                            @change="handleVersionChange"
+                            style="width: 100%">
+                            <el-option
+                                v-for="version in versions"
+                                :key="version"
+                                :label="version"
+                                :value="version">
+                            </el-option>
+                        </el-select>
+                    </el-col>
+                    <el-col :span="8">
+                        <el-select
+                            v-model="selectedHttpMethod"
+                            placeholder="HTTP方法"
+                            clearable
+                            @change="handleMethodChange"
+                            style="width: 100%">
+                            <el-option label="GET" value="GET"></el-option>
+                            <el-option label="POST" value="POST"></el-option>
+                            <el-option label="PUT" value="PUT"></el-option>
+                            <el-option label="DELETE" value="DELETE"></el-option>
+                        </el-select>
+                    </el-col>
+                </el-row>
+            </div>
+            
+            <!-- Loading State -->
+            <div v-if="loading" class="loading-container">
+                <el-icon class="is-loading" :size="40">
+                    <loading />
+                </el-icon>
+                <p style="margin-top: 16px; color: #909399;">加载中...</p>
+            </div>
+            
+            <!-- Empty State -->
+            <div v-else-if="filteredInterfaces.length === 0" class="empty-state">
+                <el-icon :size="48">
+                    <document />
+                </el-icon>
+                <p>暂无接口数据</p>
+            </div>
+            
+            <!-- Interface List -->
+            <div v-else>
+                <el-card
+                    v-for="item in filteredInterfaces"
+                    :key="item.id"
+                    class="interface-card"
+                    shadow="hover"
+                    @click="showInterfaceDetail(item)">
+                    <div class="interface-info">
+                        <el-tag
+                            :class="'method-tag method-' + item.httpMethod.toLowerCase()"
+                            size="large">
+                            {{ item.httpMethod }}
+                        </el-tag>
+                        <span class="interface-path">{{ item.className }}.{{ item.methodName }}</span>
+                    </div>
+                    <div class="interface-desc">
+                        <el-icon><document /></el-icon>
+                        {{ item.description }}
+                    </div>
+                    <div style="margin-top: 8px;">
+                        <el-tag size="small" type="info">{{ item.version }}</el-tag>
+                        <el-tag size="small" type="success" style="margin-left: 8px;">
+                            返回类型: {{ item.returnType }}
+                        </el-tag>
+                    </div>
+                </el-card>
+            </div>
+        </div>
+        
+        <!-- Interface Detail Dialog -->
+        <el-dialog
+            v-model="detailDialogVisible"
+            title="接口详情"
+            width="70%"
+            :close-on-click-modal="false">
+            <div v-if="selectedInterface">
+                <el-descriptions :column="2" border>
+                    <el-descriptions-item label="类名">
+                        {{ selectedInterface.className }}
+                    </el-descriptions-item>
+                    <el-descriptions-item label="方法名">
+                        {{ selectedInterface.methodName }}
+                    </el-descriptions-item>
+                    <el-descriptions-item label="HTTP方法">
+                        <el-tag :class="'method-tag method-' + selectedInterface.httpMethod.toLowerCase()">
+                            {{ selectedInterface.httpMethod }}
+                        </el-tag>
+                    </el-descriptions-item>
+                    <el-descriptions-item label="访问修饰符">
+                        {{ selectedInterface.accessModifier }}
+                    </el-descriptions-item>
+                    <el-descriptions-item label="返回类型" :span="2">
+                        {{ selectedInterface.returnType }}
+                    </el-descriptions-item>
+                    <el-descriptions-item label="签名" :span="2">
+                        {{ selectedInterface.signature }}
+                    </el-descriptions-item>
+                    <el-descriptions-item label="版本">
+                        {{ selectedInterface.version }}
+                    </el-descriptions-item>
+                </el-descriptions>
+                
+                <div class="call-chain-container">
+                    <div class="call-chain-title">调用链路</div>
+                    <div id="callChainGraph" class="call-chain-graph"></div>
+                </div>
+            </div>
+        </el-dialog>
+    </div>
+    
+    <!-- Vue 3 -->
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <!-- Element Plus -->
+    <script src="https://unpkg.com/element-plus"></script>
+    <!-- Element Plus Icons -->
+    <script src="https://unpkg.com/@element-plus/icons-vue"></script>
+    <!-- Axios -->
+    <script src="https://unpkg.com/axios/dist/axios.min.js"></script>
+    
+    <script>
+        const { createApp, ref, computed, onMounted } = Vue;
+        const { ElMessage } = ElementPlus;
+        
+        const app = createApp({
+            setup() {
+                const loading = ref(false);
+                const interfaces = ref([]);
+                const versions = ref([]);
+                const searchKeyword = ref('');
+                const selectedVersion = ref('');
+                const selectedHttpMethod = ref('');
+                const detailDialogVisible = ref(false);
+                const selectedInterface = ref(null);
+                
+                const filteredInterfaces = computed(() => {
+                    let result = interfaces.value;
+                    
+                    if (searchKeyword.value) {
+                        const keyword = searchKeyword.value.toLowerCase();
+                        result = result.filter(item => 
+                            item.methodName.toLowerCase().includes(keyword) ||
+                            item.className.toLowerCase().includes(keyword)
+                        );
+                    }
+                    
+                    if (selectedVersion.value) {
+                        result = result.filter(item => item.version === selectedVersion.value);
+                    }
+                    
+                    if (selectedHttpMethod.value) {
+                        result = result.filter(item => item.httpMethod === selectedHttpMethod.value);
+                    }
+                    
+                    return result;
+                });
+                
+                const loadInterfaces = async () => {
+                    loading.value = true;
+                    try {
+                        const response = await axios.get('/api/interfaces');
+                        if (response.data.code === 200) {
+                            interfaces.value = response.data.data;
+                        }
+                    } catch (error) {
+                        ElMessage.error('加载接口列表失败: ' + error.message);
+                    } finally {
+                        loading.value = false;
+                    }
+                };
+                
+                const loadVersions = async () => {
+                    try {
+                        const response = await axios.get('/api/interfaces/versions');
+                        if (response.data.code === 200) {
+                            versions.value = response.data.data;
+                        }
+                    } catch (error) {
+                        console.error('加载版本列表失败:', error);
+                    }
+                };
+                
+                const handleSearch = () => {
+                    // 搜索逻辑已通过computed属性实现
+                };
+                
+                const handleVersionChange = () => {
+                    // 版本筛选逻辑已通过computed属性实现
+                };
+                
+                const handleMethodChange = () => {
+                    // HTTP方法筛选逻辑已通过computed属性实现
+                };
+                
+                const showInterfaceDetail = async (item) => {
+                    selectedInterface.value = item;
+                    detailDialogVisible.value = true;
+                    
+                    // 加载调用链路
+                    try {
+                        const response = await axios.get(
+                            `/api/interfaces/${encodeURIComponent(item.className)}/${item.methodName}/call-chain`,
+                            { params: { version: item.version } }
+                        );
+                        
+                        if (response.data.code === 200) {
+                            renderCallChain(response.data.data);
+                        }
+                    } catch (error) {
+                        ElMessage.error('加载调用链路失败: ' + error.message);
+                    }
+                };
+                
+                const renderCallChain = (callChainData) => {
+                    const container = document.getElementById('callChainGraph');
+                    if (!container || !callChainData || !callChainData.nodes) {
+                        return;
+                    }
+                    
+                    container.innerHTML = '';
+                    
+                    const nodes = callChainData.nodes.map(node => ({
+                        id: node.id,
+                        label: node.methodName.length > 30 
+                            ? node.methodName.substring(0, 27) + '...' 
+                            : node.methodName,
+                        style: {
+                            fill: node.type === 'entry' ? '#667eea' : '#764ba2',
+                            stroke: node.type === 'entry' ? '#667eea' : '#764ba2',
+                        }
+                    }));
+                    
+                    const edges = callChainData.edges.map(edge => ({
+                        source: edge.source,
+                        target: edge.target,
+                        label: edge.label
+                    }));
+                    
+                    const width = container.scrollWidth;
+                    const height = container.scrollHeight || 400;
+                    
+                    const graph = new G6.Graph({
+                        container: 'callChainGraph',
+                        width,
+                        height,
+                        modes: {
+                            default: ['drag-canvas', 'zoom-canvas', 'drag-node']
+                        },
+                        layout: {
+                            type: 'dagre',
+                            direction: 'TB',
+                            nodeSize: [200, 50],
+                            ranksep: 80,
+                            nodesep: 20
+                        },
+                        defaultNode: {
+                            type: 'rect',
+                            size: [200, 50],
+                            style: {
+                                fill: '#667eea',
+                                stroke: '#667eea',
+                                radius: 8,
+                                lineWidth: 2
+                            },
+                            labelCfg: {
+                                style: {
+                                    fill: '#fff',
+                                    fontSize: 12
+                                }
+                            }
+                        },
+                        defaultEdge: {
+                            type: 'polyline',
+                            style: {
+                                stroke: '#aab7c4',
+                                lineWidth: 2,
+                                endArrow: {
+                                    path: G6.Arrow.triangle(8, 10, 0),
+                                    fill: '#aab7c4'
+                                }
+                            },
+                            labelCfg: {
+                                style: {
+                                    fill: '#666',
+                                    fontSize: 10
+                                }
+                            }
+                        }
+                    });
+                    
+                    graph.data({
+                        nodes,
+                        edges
+                    });
+                    
+                    graph.render();
+                };
+                
+                onMounted(() => {
+                    loadInterfaces();
+                    loadVersions();
+                });
+                
+                return {
+                    loading,
+                    interfaces,
+                    versions,
+                    searchKeyword,
+                    selectedVersion,
+                    selectedHttpMethod,
+                    filteredInterfaces,
+                    detailDialogVisible,
+                    selectedInterface,
+                    handleSearch,
+                    handleVersionChange,
+                    handleMethodChange,
+                    showInterfaceDetail
+                };
+            }
+        });
+        
+        // 注册Element Plus
+        app.use(ElementPlus);
+        
+        // 注册所有图标
+        for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
+            app.component(key, component);
+        }
+        
+        app.mount('#app');
+    </script>
+</body>
+</html>

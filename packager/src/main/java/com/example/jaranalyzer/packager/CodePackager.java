@@ -11,8 +11,23 @@ import java.util.List;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+/**
+ * 代码打包器
+ * 负责将项目代码打包成JAR文件
+ * 
+ * 支持两种项目类型：
+ * 1. Maven项目：通过pom.xml管理依赖和构建
+ * 2. Gradle项目：通过build.gradle管理依赖和构建
+ * 
+ * 核心功能：
+ * 1. 检测项目类型
+ * 2. 执行打包命令（Maven或Gradle）
+ * 3. 查找生成的JAR文件
+ */
+@Slf4j
 @Component
 public class CodePackager {
 
@@ -54,12 +69,13 @@ public class CodePackager {
      */
     public List<File> packageMavenProject(File projectDirectory, boolean skipTests) throws IOException, InterruptedException {
         // 构建Maven打包命令
-        StringBuilder mvnCommand = new StringBuilder("set JAVA_HOME=C:\\Program Files\\Java\\jdk1.8.0_191&C:\\Users\\e-tong.cheng\\Downloads\\apache-maven-3.9.12-bin\\apache-maven-3.9.12\\bin\\mvn clean package");
+        StringBuilder mvnCommand = new StringBuilder("set JAVA_HOME=C:\\Program Files\\Java\\jdk1.8.0_191&D:\\apache-maven-3.9.4-bin\\apache-maven-3.9.4\\bin\\mvn clean package");
         if (skipTests) {
             mvnCommand.append(" -DskipTests");
         }
 
         // 执行Maven打包命令
+        log.info("Maven打包命令：{}", mvnCommand);
         Process process = CommonUtils.executeCommand(mvnCommand.toString(), projectDirectory);
         int exitCode = process.waitFor();
 

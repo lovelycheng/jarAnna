@@ -1,49 +1,50 @@
 package com.example.jaranalyzer.model;
 
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 
-import javax.persistence.*;
-
-@Entity
-@Table(name = "class_info")
+@TableName("class_info")
 @Data
 public class ClassInfo {
 
-    @Column(name = "class_id")
+    @TableId(type = IdType.AUTO)
+    private Long id;
+
+    @TableField("class_id")
     private String classId;
     
-    @Column(name = "class_name")
+    @TableField("class_name")
     private String className;
     
-    @Column(name = "package_name")
+    @TableField("package_name")
     private String packageName;
     
-    @Column(name = "full_class_name")
+    @TableField("full_class_name")
     private String fullClassName;
     
-    @Column(name = "jar_id")
+    @TableField("jar_id")
     private String jarId;
     
-    @Column(name = "super_class_name")
+    @TableField("super_class_name")
     private String superClassName;
     
-    @Column(name = "interfaces")
+    @TableField("interfaces")
     private String interfaces;
     
-    @Column(name = "is_interface")
+    @TableField("is_interface")
     private boolean isInterface;
     
-    @Column(name = "is_abstract")
+    @TableField("is_abstract")
     private boolean isAbstract;
     
-    @Column(name = "is_enum")
+    @TableField("is_enum")
     private boolean isEnum;
 
-    @Column(name = "version")
+    @TableField("version")
     private String version;
-    @Id
-    @GeneratedValue(strategy = GenerationType.SEQUENCE)
-    private Long id;
 
     public ClassInfo() {
     }

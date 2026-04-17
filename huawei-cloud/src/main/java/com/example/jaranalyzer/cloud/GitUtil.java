@@ -34,8 +34,4 @@ public class GitUtil {
         }
         return localPath;
     }
-
-    public static void main(String[] args) throws Exception {
-        initAndClone("git@codehub.devcloud.cn-east-3.huaweicloud.com:e-Commence_ntt_kkgao00001/vehicle-admin-site.git","./downloaded-code1","release");
-    }
 }

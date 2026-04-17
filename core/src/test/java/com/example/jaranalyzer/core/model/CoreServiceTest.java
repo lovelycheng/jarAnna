@@ -6,7 +6,6 @@ import com.example.jaranalyzer.database.DataStorageService;
 import com.example.jaranalyzer.packager.CodePackager;
 import com.example.jaranalyzer.parser.ClassParser;
 import com.example.jaranalyzer.parser.JarParser;
-import com.example.jaranalyzer.utils.VersionManager;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -15,7 +14,6 @@ import org.springframework.test.context.ActiveProfiles;
 
 import java.io.File;
 import java.io.IOException;
-import java.util.List;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.MOCK,
         classes = Main.class)
@@ -66,9 +64,9 @@ public class CoreServiceTest {
     @Test
     public void test() throws IOException {
         File jarFile = new File(
-                "C:\\Users\\e-tong.cheng\\AppData\\Local\\Temp\\downloaded-code6650833835971300996\\vehicle-admin-service\\target\\vehicle-admin-service.jar");
+                "C:\\Users\\e-tong.cheng\\ideaProject\\ecomerce\\vehicle-admin-site\\vehicle-admin-service\\target\\vehicle-admin-service.jar");
 
-        coreService.analyzeJarFile(jarFile, "BOOT-INF/classes/com/smart", "20260416", "7328337", "release");
+        coreService.analyzeJarFile(jarFile, "BOOT-INF/classes/com/smart", "20260416", "7328337", "df-000000000-整车券C端", "com.smart.cnec.vehicle");
     }
 
 }

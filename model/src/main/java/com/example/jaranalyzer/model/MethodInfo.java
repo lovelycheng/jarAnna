@@ -1,61 +1,82 @@
 package com.example.jaranalyzer.model;
 
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 
-import javax.persistence.*;
-
-@Entity
-@Table(name = "method_info")
+@TableName("method_info")
 @Data
 public class MethodInfo {
 
-    @Column(name = "method_id")
+    @TableId(type = IdType.AUTO)
+    private Long id;
+
+    @TableField("method_id")
     private String methodId;
     
-    @Column(name = "method_name")
+    @TableField("method_name")
     private String methodName;
     
-    @Column(name = "signature")
+    @TableField("signature")
     private String signature;
     
-    @Column(name = "return_type")
+    @TableField("return_type")
     private String returnType;
     
-    @Column(name = "parameter_types")
+    @TableField("parameter_types")
     private String parameterTypes;
     
-    @Column(name = "class_id")
+    @TableField("class_id")
     private String classId;
     
-    @Column(name = "full_class_name")
+    @TableField("full_class_name")
     private String fullClassName;
     
-    @Column(name = "access_modifier")
+    @TableField("access_modifier")
     private String accessModifier;
     
-    @Column(name = "is_static")
+    @TableField("is_static")
     private boolean isStatic;
     
-    @Column(name = "is_abstract")
+    @TableField("is_abstract")
     private boolean isAbstract;
     
-    @Column(name = "is_final")
+    @TableField("is_final")
     private boolean isFinal;
     
-    @Column(name = "is_native")
+    @TableField("is_native")
     private boolean isNative;
     
-    @Column(name = "is_synchronized")
+    @TableField("is_synchronized")
     private boolean isSynchronized;
 
-    @Column(name = "version")
+    @TableField("version")
     private String version;
 
-    @Column(name = "jar_id")
+    @TableField("jar_id")
     private String jarId;
-    @Id
-    @GeneratedValue(strategy = GenerationType.SEQUENCE)
-    private Long id;
+
+    public boolean getIsStatic() {
+        return isStatic;
+    }
+
+    public boolean getIsAbstract() {
+        return isAbstract;
+    }
+
+    public boolean getIsFinal() {
+        return isFinal;
+    }
+
+    public boolean getIsNative() {
+        return isNative;
+    }
+
+    public boolean getIsSynchronized() {
+        return isSynchronized;
+    }
 
     public MethodInfo() {
     }

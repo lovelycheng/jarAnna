@@ -1,46 +1,48 @@
 package com.example.jaranalyzer.model;
 
+import com.baomidou.mybatisplus.annotation.IdType;
+import com.baomidou.mybatisplus.annotation.TableField;
+import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableName;
 import lombok.Data;
 
-import javax.persistence.*;
 import java.time.LocalDateTime;
 
-@Entity
-@Table(name = "jar_info")
+@TableName("jar_info")
 @Data
 public class JarInfo {
 
-    @Column(name = "jar_id")
+    @TableId(type = IdType.AUTO)
+    private Long id;
+
+    @TableField("jar_id")
     private String jarId;
-    @Column(name = "jar_name")
+
+    @TableField("jar_name")
     private String jarName;
     
-    @Column(name = "jar_path")
+    @TableField("jar_path")
     private String jarPath;
     
-    @Column(name = "version")
+    @TableField("version")
     private String version;
     
-    @Column(name = "create_time")
+    @TableField("create_time")
     private LocalDateTime createTime;
     
-    @Column(name = "analyze_time")
+    @TableField("analyze_time")
     private LocalDateTime analyzeTime;
     
-    @Column(name = "source_repo")
+    @TableField("source_repo")
     private String sourceRepo;
     
-    @Column(name = "source_branch")
+    @TableField("source_branch")
     private String sourceBranch;
     
-    @Column(name = "source_commit_id")
+    @TableField("source_commit_id")
     private String sourceCommitId;
-    @Id
-    @GeneratedValue(strategy = GenerationType.SEQUENCE)
-    private Long id;
 
     public JarInfo() {
     }
-
 
 }
