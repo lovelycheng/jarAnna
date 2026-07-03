@@ -438,11 +438,30 @@
                     
                     container.innerHTML = '';
                     
+                    const fitLabel = (text, maxWidth, fontSize) => {
+                        const canvas = document.createElement('canvas');
+                        const ctx = canvas.getContext('2d');
+                        ctx.font = fontSize + 'px sans-serif';
+
+                        if (ctx.measureText(text).width <= maxWidth) {
+                            return text;
+                        }
+
+                        let low = 0, high = text.length;
+                        while (low < high) {
+                            const mid = Math.ceil((low + high) / 2);
+                            if (ctx.measureText(text.substring(0, mid) + '...').width <= maxWidth) {
+                                low = mid;
+                            } else {
+                                high = mid - 1;
+                            }
+                        }
+                        return text.substring(0, low) + '...';
+                    };
+
                     const nodes = callChainData.nodes.map(node => ({
                         id: node.id,
-                        label: node.methodName.length > 30 
-                            ? node.methodName.substring(0, 27) + '...' 
-                            : node.methodName,
+                        label: fitLabel(node.methodName, 180, 12),
                         style: {
                             fill: node.type === 'entry' ? '#667eea' : '#764ba2',
                             stroke: node.type === 'entry' ? '#667eea' : '#764ba2',

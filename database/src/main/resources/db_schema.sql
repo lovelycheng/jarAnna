@@ -30,14 +30,18 @@ CREATE TABLE IF NOT EXISTS class_info
     full_class_name  VARCHAR(512)    NOT NULL COMMENT '完整类名（包名+类名）',
     jar_id           VARCHAR(64)     NOT NULL COMMENT '所属jar包ID',
     super_class_name VARCHAR(512) COMMENT '父类名',
+    interfaces       TEXT COMMENT '实现的接口列表（JSON格式存储）',
     is_interface     BOOLEAN DEFAULT FALSE COMMENT '是否为接口',
     is_abstract      BOOLEAN DEFAULT FALSE COMMENT '是否为抽象类',
     is_enum          BOOLEAN DEFAULT FALSE COMMENT '是否为枚举',
     version          VARCHAR(32)     NOT NULL COMMENT '版本号',
+    service_type     VARCHAR(32) DEFAULT 'UNKNOWN' COMMENT '服务类型（CONTROLLER/FACADE/REPOSITORY/COMPONENT/API/OTHER/UNKNOWN）',
+    annotations      TEXT COMMENT '类上的注解列表（JSON格式存储）',
     PRIMARY KEY (`id`),
     INDEX idx_full_class_name (full_class_name),
     INDEX idx_jar_id (jar_id),
-    INDEX idx_version (version)
+    INDEX idx_version (version),
+    INDEX idx_service_type (service_type)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='类信息表';
 
@@ -51,6 +55,7 @@ CREATE TABLE IF NOT EXISTS method_info
     return_type     VARCHAR(255)    NOT NULL COMMENT '返回类型',
     parameter_types TEXT COMMENT '参数类型（JSON格式存储）',
     class_id        VARCHAR(64)     NOT NULL COMMENT '所属类ID',
+    jar_id          VARCHAR(64)     NOT NULL COMMENT '所属jar包ID',
     full_class_name VARCHAR(512)    NOT NULL COMMENT '完整类名',
     access_modifier VARCHAR(16)     NOT NULL COMMENT '访问修饰符（public/private/protected/default）',
     is_static       BOOLEAN DEFAULT FALSE COMMENT '是否为静态方法',
@@ -101,5 +106,22 @@ CREATE TABLE IF NOT EXISTS version_info
     INDEX idx_is_active (is_active)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='版本信息表';
+
+-- 6. 影响分析结果表
+CREATE TABLE IF NOT EXISTS impact_analysis_result
+(
+    id                 BIGINT AUTO_INCREMENT PRIMARY KEY,
+    analysis_id        VARCHAR(64),
+    source_branch      VARCHAR(128),
+    target_branch      VARCHAR(128),
+    repository_id      VARCHAR(64),
+    changed_method     VARCHAR(512),
+    affected_method    VARCHAR(512),
+    affected_interface VARCHAR(512),
+    call_chain         TEXT,
+    impact_level       INT,
+    analysis_time      DATETIME
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='影响分析结果表';
 
 

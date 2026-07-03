@@ -3,6 +3,7 @@ package com.example.jaranalyzer.parser;
 import com.example.jaranalyzer.model.ClassInfo;
 import com.example.jaranalyzer.model.MethodCall;
 import com.example.jaranalyzer.model.MethodInfo;
+import com.example.jaranalyzer.model.enums.ServiceType;
 import com.google.gson.Gson;
 import org.objectweb.asm.*;
 import org.springframework.stereotype.Component;
@@ -23,6 +24,7 @@ import java.util.List;
  * 1. 解析类信息（类名、包名、修饰符、接口、父类等）
  * 2. 解析方法信息（方法名、参数、返回类型、修饰符等）
  * 3. 解析方法调用关系（通过MethodVisitor分析字节码指令）
+ * 4. 解析类注解信息（识别Controller、Facade等服务类型）
  */
 @Component
 public class ClassParser {
@@ -92,6 +94,7 @@ public class ClassParser {
      */
     private static class ClassInfoCollector extends ClassVisitor {
         private ClassInfo classInfo = new ClassInfo();
+        private List<String> annotations = new ArrayList<>();
 
         public ClassInfoCollector() {
             super(Opcodes.ASM9);
@@ -124,10 +127,32 @@ public class ClassParser {
             classInfo.setEnum((access & Opcodes.ACC_ENUM) != 0);
         }
 
+        @Override
+        public AnnotationVisitor visitAnnotation(String descriptor, boolean visible) {
+            // 解析类上的注解
+            // descriptor格式如: "Lorg/springframework/web/bind/annotation/RestController;"
+            String annotationName = descriptor.replace('/', '.');
+            if (annotationName.startsWith("L") && annotationName.endsWith(";")) {
+                annotationName = annotationName.substring(1, annotationName.length() - 1);
+            }
+            annotations.add(annotationName);
+            return null;
+        }
+
         public ClassInfo getClassInfo() {
+            // 设置注解列表
+            Gson gson = new Gson();
+            classInfo.setAnnotations(gson.toJson(annotations));
+            
+            // 根据注解判断服务类型
+            ServiceType serviceType = ServiceType.fromAnnotations(annotations);
+            classInfo.setServiceType(serviceType.getCode());
+            
             return classInfo;
         }
+
     }
+
 
     /**
      * 方法信息收集器

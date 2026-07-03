@@ -1,7 +1,6 @@
 package com.example.jaranalyzer.database;
 
 import cn.hutool.core.collection.CollUtil;
-import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.example.jaranalyzer.database.mapper.*;
 import com.example.jaranalyzer.model.ClassInfo;
 import com.example.jaranalyzer.model.JarInfo;
@@ -58,18 +57,6 @@ public class DataStorageService {
     @Transactional
     public void storeJarInfo(JarInfo jarInfo) {
         jarInfoMapper.insert(jarInfo);
-    }
-
-    /**
-     * 保存单个类信息
-     * @param classInfo 类信息对象
-     */
-    public void storeClassInfo(ClassInfo classInfo) {
-        if (classInfo.getClassId() == null || classInfo.getClassId().isEmpty()) {
-            classInfo.setClassId(CommonUtils.generateUUID());
-        }
-        classIdMap.put(classInfo.getFullClassName(), classInfo.getClassId());
-        classInfoMapper.insert(classInfo);
     }
 
     /**

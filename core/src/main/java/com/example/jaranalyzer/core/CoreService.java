@@ -163,11 +163,12 @@ public class CoreService {
             }
             
             analyzedClassCount++;
-            
+            String classId = CommonUtils.generateUUID();
             // 步骤5b：使用ClassParser解析类信息（类名、包名、修饰符等）
             ClassInfo classInfo = classParser.parseClass(classBytes);
             classInfo.setJarId(jarInfo.getJarId());
             classInfo.setVersion(version);
+            classInfo.setClassId(classId);
             allClassInfos.add(classInfo);
             
             // 步骤5c：使用ClassParser解析方法信息（方法名、参数、返回类型、修饰符等）
@@ -175,6 +176,7 @@ public class CoreService {
             for (MethodInfo methodInfo : methodInfos) {
                 methodInfo.setJarId(jarInfo.getJarId());
                 methodInfo.setVersion(version);
+                methodInfo.setClassId(classId);
             }
             allMethodInfos.addAll(methodInfos);
             

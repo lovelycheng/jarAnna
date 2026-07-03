@@ -45,6 +45,12 @@ public class ClassInfo {
 
     @TableField("version")
     private String version;
+    
+    @TableField("service_type")
+    private String serviceType;
+    
+    @TableField("annotations")
+    private String annotations;
 
     public ClassInfo() {
     }

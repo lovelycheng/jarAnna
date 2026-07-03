@@ -1,7 +1,10 @@
 package com.example.jaranalyzer.controller;
 
+import cn.hutool.core.collection.CollUtil;
+import com.example.jaranalyzer.database.mapper.ClassInfoMapper;
 import com.example.jaranalyzer.database.mapper.MethodInfoMapper;
 import com.example.jaranalyzer.database.mapper.MethodCallMapper;
+import com.example.jaranalyzer.model.ClassInfo;
 import com.example.jaranalyzer.model.MethodInfo;
 import com.example.jaranalyzer.model.MethodCall;
 import com.example.jaranalyzer.model.dto.ApiResponse;
@@ -25,6 +28,9 @@ public class InterfaceDocController {
 
     @Autowired
     private MethodInfoMapper methodInfoMapper;
+
+    @Autowired
+    private ClassInfoMapper classInfoMapper;
     
     @Autowired
     private MethodCallMapper methodCallMapper;
@@ -40,44 +46,34 @@ public class InterfaceDocController {
     public ApiResponse<List<HttpInterfaceDTO>> getInterfaces(
             @RequestParam(required = false) String version,
             @RequestParam(required = false) String keyword) {
-        
-        LambdaQueryWrapper<MethodInfo> wrapper = new LambdaQueryWrapper<>();
-        
-        if (version != null && !version.isEmpty()) {
-            wrapper.eq(MethodInfo::getVersion, version);
-        }
-        
-        wrapper.and(w -> w
-            .like(MethodInfo::getFullClassName, "controller")
-            .or()
-            .like(MethodInfo::getFullClassName, "api")
-            .or()
-            .like(MethodInfo::getFullClassName, "facade")
-            .or()
-            .like(MethodInfo::getFullClassName, "resource")
-            .or()
-            .like(MethodInfo::getFullClassName, "endpoint")
+
+        LambdaQueryWrapper<ClassInfo> classInfoLambdaQueryWrapper = new LambdaQueryWrapper<>();
+        classInfoLambdaQueryWrapper.and(w ->
+                w.likeLeft(ClassInfo::getClassName,"Controller").or()
+                .likeLeft(ClassInfo::getClassName,"Api").or()
+                .likeLeft(ClassInfo::getClassName,"Facade")
         );
-        
-        if (keyword != null && !keyword.isEmpty()) {
-            wrapper.and(w -> w
-                .like(MethodInfo::getMethodName, keyword)
-                .or()
-                .like(MethodInfo::getFullClassName, keyword)
-            );
+        if (version != null && !version.isEmpty()) {
+            classInfoLambdaQueryWrapper.eq(ClassInfo::getVersion, version);
+        }
+        List<ClassInfo> classes = classInfoMapper.selectList(classInfoLambdaQueryWrapper);
+
+        if(CollUtil.isNotEmpty(classes)){
+            LambdaQueryWrapper<MethodInfo> wrapper = new LambdaQueryWrapper<>();
+            List<String> classNames = classes.stream().map(ClassInfo::getFullClassName).collect(Collectors.toList());
+            wrapper.eq(MethodInfo::getAccessModifier, "public").in(MethodInfo::getFullClassName,classNames)
+                    .eq(MethodInfo::getIsStatic, false)
+                    .orderByDesc(MethodInfo::getVersion);
+
+            List<MethodInfo> methods = methodInfoMapper.selectList(wrapper);
+            List<HttpInterfaceDTO> interfaces = methods.stream()
+                    .map(this::convertToDTO)
+                    .collect(Collectors.toList());
+
+            return ApiResponse.success(interfaces);
         }
         
-        wrapper.eq(MethodInfo::getAccessModifier, "public")
-               .eq(MethodInfo::getIsStatic, false)
-               .orderByDesc(MethodInfo::getVersion);
-        
-        List<MethodInfo> methods = methodInfoMapper.selectList(wrapper);
-        
-        List<HttpInterfaceDTO> interfaces = methods.stream()
-            .map(this::convertToDTO)
-            .collect(Collectors.toList());
-        
-        return ApiResponse.success(interfaces);
+        return ApiResponse.success(new ArrayList<>());
     }
 
     /**
@@ -125,9 +121,24 @@ public class InterfaceDocController {
             @PathVariable String methodName,
             @RequestParam(required = false) String version) {
         
-        String fullMethodName = className + "." + methodName;
+        // 先查询完整的方法签名
+        LambdaQueryWrapper<MethodInfo> methodWrapper = new LambdaQueryWrapper<>();
+        methodWrapper.eq(MethodInfo::getFullClassName, className)
+                    .eq(MethodInfo::getMethodName, methodName);
         
-        CallChainDTO callChain = buildCallChain(fullMethodName, version);
+        if (version != null && !version.isEmpty()) {
+            methodWrapper.eq(MethodInfo::getVersion, version);
+        }
+        
+        MethodInfo method = methodInfoMapper.selectOne(methodWrapper);
+        
+        if (method == null) {
+            return ApiResponse.error("方法不存在");
+        }
+        
+        String fullMethodId = method.getFullClassName()+"#"+method.getMethodName();
+        
+        CallChainDTO callChain = buildCallChain(fullMethodId, version, method.getMethodId());
         
         return ApiResponse.success(callChain);
     }
@@ -239,7 +250,7 @@ public class InterfaceDocController {
      * 构建调用链路
      * 使用BFS算法遍历方法调用关系，构建完整的调用链路图
      */
-    private CallChainDTO buildCallChain(String fullMethodName, String version) {
+    private CallChainDTO buildCallChain(String fullMethodName, String version,String methodId) {
         CallChainDTO dto = new CallChainDTO();
         dto.setRootMethod(fullMethodName);
         dto.setNodes(new ArrayList<>());
@@ -256,7 +267,7 @@ public class InterfaceDocController {
         visited.add(fullMethodName);
         
         Queue<String> queue = new LinkedList<>();
-        queue.offer(fullMethodName);
+        queue.offer(methodId);
         
         int level = 0;
         int maxDepth = 5;
@@ -269,23 +280,25 @@ public class InterfaceDocController {
                 String currentMethod = queue.poll();
                 
                 LambdaQueryWrapper<MethodCall> wrapper = new LambdaQueryWrapper<>();
-                wrapper.eq(MethodCall::getCallerFullMethod, currentMethod);
+                wrapper.eq(MethodCall::getCallerMethodId, currentMethod);
                 
                 if (version != null && !version.isEmpty()) {
                     wrapper.eq(MethodCall::getVersion, version);
                 }
+                wrapper.eq(MethodCall::getCallType,"INTERFACE");
                 
                 List<MethodCall> calls = methodCallMapper.selectList(wrapper);
                 
                 for (MethodCall call : calls) {
-                    String calleeMethod = call.getCalleeFullMethod();
+                    String calleeMethod = call.getCalleeMethodId();
+                    String calleeMethodName = call.getCalleeFullMethod();
                     
                     if (!visited.contains(calleeMethod)) {
                         visited.add(calleeMethod);
                         
                         CallChainDTO.CallNode node = new CallChainDTO.CallNode();
                         node.setId(calleeMethod);
-                        node.setMethodName(calleeMethod);
+                        node.setMethodName(extractSimpleLabel(call.getCalleeFullMethod()));
                         node.setLevel(level);
                         node.setType("method");
                         dto.getNodes().add(node);
@@ -303,5 +316,61 @@ public class InterfaceDocController {
         }
         
         return dto;
+    }
+
+    /**
+     * 从完整限定方法标识符中提取简短可读标签
+     * com.example.service.UserService.getUser(java.lang.Long) -> UserService.getUser(Long)
+     */
+    private String extractSimpleLabel(String fullMethod) {
+        if (fullMethod == null || fullMethod.isEmpty()) {
+            return "";
+        }
+
+        String params = "";
+        String methodPart = fullMethod;
+        int parenIdx = fullMethod.indexOf('(');
+        if (parenIdx >= 0) {
+            int closeParenIdx = fullMethod.lastIndexOf(')');
+            if (closeParenIdx > parenIdx) {
+                params = shortenParamTypes(fullMethod.substring(parenIdx + 1, closeParenIdx));
+            }
+            methodPart = fullMethod.substring(0, parenIdx);
+        }
+
+        int lastDot = methodPart.lastIndexOf('.');
+        if (lastDot > 0) {
+            int secondLastDot = methodPart.lastIndexOf('.', lastDot - 1);
+            if (secondLastDot > 0) {
+                methodPart = methodPart.substring(secondLastDot + 1);
+            } else {
+                methodPart = methodPart.substring(lastDot + 1);
+            }
+        }
+
+        if (params.isEmpty()) {
+            return methodPart + "()";
+        }
+        return methodPart + "(" + params + ")";
+    }
+
+    private String shortenParamTypes(String paramStr) {
+        if (paramStr == null || paramStr.trim().isEmpty()) {
+            return "";
+        }
+        String[] types = paramStr.split(",");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < types.length; i++) {
+            if (i > 0) {
+                sb.append(",");
+            }
+            String type = types[i].trim();
+            int lastDot = type.lastIndexOf('.');
+            if (lastDot > 0) {
+                type = type.substring(lastDot + 1);
+            }
+            sb.append(type);
+        }
+        return sb.toString();
     }
 }
