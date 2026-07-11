@@ -101,8 +101,40 @@ public class AnalysisController {
             @RequestParam String repositoryId,
             @RequestParam String sourceBranch,
             @RequestParam String targetBranch) {
-        
+
         HttpInterfaceImpactDTO result = coreService.analyzeHttpInterfaceImpact(repositoryId, sourceBranch, targetBranch);
+        return ResponseEntity.ok(result);
+    }
+
+    /**
+     * GET 接口：综合影响分析（快照对比 + merge commit 日志）
+     *
+     * 工作方式：
+     * 1. 迭代开始时已创建 release JAR 的调用链快照（sourceVersion）
+     * 2. 迭代结束时已创建 release JAR 的调用链快照（targetVersion）
+     * 3. 本接口对比两个快照，找出三类变更：新增/删除/方法体变更
+     * 4. 结合 release 分支最近 N 次 commit 的提交日志（来自华为云 API）
+     * 5. 生成受影响的 HTTP/MQ 接口信息 + commit 上下文
+     *
+     * 前置条件：sourceVersion 和 targetVersion 对应的 JAR 已通过 analyzeCodeRepository 接口分析过
+     *
+     * @param repositoryId 代码仓库 ID
+     * @param sourceVersion 基准版本号（迭代开始快照）
+     * @param targetVersion 目标版本号（迭代结束快照）
+     * @param branch release 分支名（用于查 commit）
+     * @param commitLimit 最近 N 次 commit（1-100，默认 20，0 表示不查 commit）
+     * @return 综合影响分析结果
+     */
+    @GetMapping("/impact")
+    public ResponseEntity<ImpactAnalysisDTO> analyzeImpact(
+            @RequestParam String repositoryId,
+            @RequestParam String sourceVersion,
+            @RequestParam String targetVersion,
+            @RequestParam String branch,
+            @RequestParam(defaultValue = "20") int commitLimit) {
+
+        ImpactAnalysisDTO result = coreService.analyzeImpact(
+                repositoryId, sourceVersion, targetVersion, branch, commitLimit);
         return ResponseEntity.ok(result);
     }
 

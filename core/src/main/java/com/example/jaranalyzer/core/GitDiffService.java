@@ -1,5 +1,6 @@
 package com.example.jaranalyzer.core;
 
+import com.example.jaranalyzer.model.dto.FileDiff;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
@@ -261,12 +262,12 @@ public class GitDiffService {
      */
     public Set<String> extractModifiedMethods(String diffContent) {
         Set<String> modifiedMethods = new HashSet<>();
-        
+
         Pattern methodPattern = Pattern.compile(
             "@@.*?@@\\s*(?:public|private|protected)?\\s*(?:static)?\\s*\\w+\\s+(\\w+)\\s*\\([^)]*\\)",
             Pattern.MULTILINE
         );
-        
+
         Matcher matcher = methodPattern.matcher(diffContent);
         while (matcher.find()) {
             String methodName = matcher.group(1);
@@ -274,7 +275,7 @@ public class GitDiffService {
                 modifiedMethods.add(methodName);
             }
         }
-        
+
         Pattern addedLinePattern = Pattern.compile("^\\+.*?(?:public|private|protected)?\\s*(?:static)?\\s*\\w+\\s+(\\w+)\\s*\\([^)]*\\)", Pattern.MULTILINE);
         Matcher addedMatcher = addedLinePattern.matcher(diffContent);
         while (addedMatcher.find()) {
@@ -283,9 +284,100 @@ public class GitDiffService {
                 modifiedMethods.add(methodName);
             }
         }
-        
+
         log.debug("从diff中提取到修改的方法数量: {}", modifiedMethods.size());
         return modifiedMethods;
+    }
+
+    /**
+     * 从 FileDiff 列表解析变更方法（用于华为云 commit diff 解析）
+     * 返回格式：类名.方法名（不含参数，用于和快照对比结果匹配）
+     *
+     * 解析逻辑：
+     * 1. 从文件路径提取全限定类名（src/main/java/com/example/Foo.java → com.example.Foo）
+     * 2. 从 diff 内容提取变更方法名（复用 extractModifiedMethods 逻辑）
+     * 3. 组合成 类名.方法名 格式
+     *
+     * 局限性：
+     * - 只能识别 diff hunk header 或新增行里包含方法定义的情况
+     * - 方法体内部变更但 hunk header 没有方法签名时，可能识别不到
+     * - 这种情况下依赖 Phase 1 的快照对比（method_body_hash）兜底
+     *
+     * @param fileDiffs 文件 diff 列表
+     * @return 变更方法集合（类名.方法名）
+     */
+    public Set<String> extractChangedMethodsFromFileDiffs(List<FileDiff> fileDiffs) {
+        Set<String> result = new HashSet<>();
+        if (fileDiffs == null || fileDiffs.isEmpty()) {
+            return result;
+        }
+
+        for (FileDiff fd : fileDiffs) {
+            // 跳过非 Java 文件
+            String path = fd.getNewPath() != null && !fd.getNewPath().isEmpty()
+                    ? fd.getNewPath() : fd.getOldPath();
+            if (path == null || !path.endsWith(".java")) {
+                continue;
+            }
+
+            String className = extractClassNameFromPath(path);
+            if (className == null) {
+                continue;
+            }
+
+            String diffContent = fd.getDiff();
+            if (diffContent == null || diffContent.isEmpty()) {
+                continue;
+            }
+
+            Set<String> methodNames = extractModifiedMethods(diffContent);
+            for (String methodName : methodNames) {
+                result.add(className + "." + methodName);
+            }
+        }
+
+        log.debug("从 {} 个文件 diff 解析出 {} 个变更方法", fileDiffs.size(), result.size());
+        return result;
+    }
+
+    /**
+     * 从文件路径提取全限定类名
+     * 例如：src/main/java/com/example/Foo.java → com.example.Foo
+     *      src/main/java/com/example/Foo$Bar.java → com.example.Foo（内部类归到外部类）
+     */
+    private String extractClassNameFromPath(String path) {
+        if (path == null || path.isEmpty()) return null;
+
+        // 去掉 .java 后缀
+        String p = path.endsWith(".java") ? path.substring(0, path.length() - 5) : path;
+
+        // 处理内部类 Foo$Bar → Foo
+        int dollarIdx = p.indexOf('$');
+        if (dollarIdx > 0) {
+            p = p.substring(0, dollarIdx);
+        }
+
+        // 把路径分隔符替换成 .
+        p = p.replace('/', '.').replace('\\', '.');
+
+        // 去掉前面的 src.main.java. 或 src.test.java. 前缀
+        int srcIdx = p.indexOf("src.");
+        if (srcIdx >= 0) {
+            // 找到 src 后面的 main./test. 后开始截取
+            int mainIdx = p.indexOf("main.", srcIdx);
+            int testIdx = p.indexOf("test.", srcIdx);
+            int start = -1;
+            if (mainIdx >= 0 && (testIdx < 0 || mainIdx < testIdx)) {
+                start = mainIdx + 5;  // "main.".length()
+            } else if (testIdx >= 0) {
+                start = testIdx + 5;  // "test.".length()
+            }
+            if (start >= 0 && start < p.length()) {
+                p = p.substring(start);
+            }
+        }
+
+        return p;
     }
 
     /**

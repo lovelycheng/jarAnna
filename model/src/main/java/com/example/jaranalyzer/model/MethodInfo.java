@@ -52,6 +52,15 @@ public class MethodInfo {
     @TableField("is_synchronized")
     private boolean isSynchronized;
 
+    @TableField("annotations")
+    private String annotations;
+
+    @TableField("entry_type")
+    private String entryType;
+
+    @TableField("method_body_hash")
+    private String methodBodyHash;
+
     @TableField("version")
     private String version;
 

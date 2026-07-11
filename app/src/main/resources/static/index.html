@@ -87,6 +87,32 @@
         .method-delete {
             background-color: #f93e3e;
         }
+
+        .method-mq {
+            background-color: #9b59b6;
+        }
+
+        .method-patch {
+            background-color: #50e3c2;
+        }
+
+        .entry-badge {
+            display: inline-block;
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-size: 12px;
+            font-weight: 600;
+            margin-left: 8px;
+            color: #fff;
+        }
+
+        .entry-http {
+            background-color: #409eff;
+        }
+
+        .entry-mq {
+            background-color: #9b59b6;
+        }
         
         .interface-info {
             display: flex;
@@ -228,7 +254,7 @@
                     <el-col :span="8">
                         <el-select
                             v-model="selectedHttpMethod"
-                            placeholder="HTTP方法"
+                            placeholder="方法/类型"
                             clearable
                             @change="handleMethodChange"
                             style="width: 100%">
@@ -236,6 +262,8 @@
                             <el-option label="POST" value="POST"></el-option>
                             <el-option label="PUT" value="PUT"></el-option>
                             <el-option label="DELETE" value="DELETE"></el-option>
+                            <el-option label="PATCH" value="PATCH"></el-option>
+                            <el-option label="MQ" value="MQ"></el-option>
                         </el-select>
                     </el-col>
                 </el-row>
@@ -272,10 +300,17 @@
                             {{ item.httpMethod }}
                         </el-tag>
                         <span class="interface-path">{{ item.className }}.{{ item.methodName }}</span>
+                        <span v-if="item.entryType === 'http_entry'" class="entry-badge entry-http">HTTP</span>
+                        <span v-else-if="item.entryType === 'mq_entry'" class="entry-badge entry-mq">MQ</span>
                     </div>
                     <div class="interface-desc">
                         <el-icon><document /></el-icon>
                         {{ item.description }}
+                    </div>
+                    <div v-if="item.path" style="margin-top: 4px; color: #606266; font-size: 13px;">
+                        <span v-if="item.entryType === 'mq_entry'">队列: </span>
+                        <span v-else>路径: </span>
+                        <code>{{ item.path }}</code>
                     </div>
                     <div style="margin-top: 8px;">
                         <el-tag size="small" type="info">{{ item.version }}</el-tag>
@@ -301,15 +336,24 @@
                     <el-descriptions-item label="方法名">
                         {{ selectedInterface.methodName }}
                     </el-descriptions-item>
-                    <el-descriptions-item label="HTTP方法">
+                    <el-descriptions-item label="入口类型">
+                        <span v-if="selectedInterface.entryType === 'http_entry'" class="entry-badge entry-http">HTTP</span>
+                        <span v-else-if="selectedInterface.entryType === 'mq_entry'" class="entry-badge entry-mq">MQ</span>
+                        <span v-else>{{ selectedInterface.entryType }}</span>
+                    </el-descriptions-item>
+                    <el-descriptions-item label="方法/类型">
                         <el-tag :class="'method-tag method-' + selectedInterface.httpMethod.toLowerCase()">
                             {{ selectedInterface.httpMethod }}
                         </el-tag>
                     </el-descriptions-item>
+                    <el-descriptions-item label="路径/队列" :span="2">
+                        <code v-if="selectedInterface.path">{{ selectedInterface.path }}</code>
+                        <span v-else style="color: #909399;">-</span>
+                    </el-descriptions-item>
                     <el-descriptions-item label="访问修饰符">
                         {{ selectedInterface.accessModifier }}
                     </el-descriptions-item>
-                    <el-descriptions-item label="返回类型" :span="2">
+                    <el-descriptions-item label="返回类型">
                         {{ selectedInterface.returnType }}
                     </el-descriptions-item>
                     <el-descriptions-item label="签名" :span="2">
@@ -437,36 +481,30 @@
                     }
                     
                     container.innerHTML = '';
-                    
-                    const fitLabel = (text, maxWidth, fontSize) => {
-                        const canvas = document.createElement('canvas');
-                        const ctx = canvas.getContext('2d');
-                        ctx.font = fontSize + 'px sans-serif';
 
-                        if (ctx.measureText(text).width <= maxWidth) {
-                            return text;
-                        }
-
-                        let low = 0, high = text.length;
-                        while (low < high) {
-                            const mid = Math.ceil((low + high) / 2);
-                            if (ctx.measureText(text.substring(0, mid) + '...').width <= maxWidth) {
-                                low = mid;
+                    const nodes = callChainData.nodes.map(node => {
+                        // root 节点按入口类型染色：HTTP=蓝色，MQ=紫色，普通方法=灰蓝
+                        let fill = '#5a6e8a';
+                        if (node.type === 'entry') {
+                            if (node.entryType === 'mq_entry') {
+                                fill = '#9b59b6';
+                            } else if (node.entryType === 'http_entry') {
+                                fill = '#667eea';
                             } else {
-                                high = mid - 1;
+                                fill = '#409eff';
                             }
                         }
-                        return text.substring(0, low) + '...';
-                    };
-
-                    const nodes = callChainData.nodes.map(node => ({
-                        id: node.id,
-                        label: fitLabel(node.methodName, 180, 12),
-                        style: {
-                            fill: node.type === 'entry' ? '#667eea' : '#764ba2',
-                            stroke: node.type === 'entry' ? '#667eea' : '#764ba2',
-                        }
-                    }));
+                        return {
+                            id: node.id,
+                            label: node.methodName.length > 30
+                                ? node.methodName.substring(0, 27) + '...'
+                                : node.methodName,
+                            style: {
+                                fill: fill,
+                                stroke: fill,
+                            }
+                        };
+                    });
                     
                     const edges = callChainData.edges.map(edge => ({
                         source: edge.source,

@@ -11,7 +11,9 @@ import org.springframework.util.DigestUtils;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 /**
  * 类文件解析器
@@ -157,10 +159,26 @@ public class ClassParser {
     /**
      * 方法信息收集器
      * 继承ClassVisitor，通过visitMethod方法收集每个方法的详细信息
+     * 同时通过返回MethodVisitor访问方法注解，用于识别HTTP/MQ入口
      */
     private static class MethodInfoCollector extends ClassVisitor {
         private List<MethodInfo> methodInfos = new ArrayList<>();
         private String fullClassName;
+        private final Gson gson = new Gson();
+
+        // 入口注解识别规则
+        private static final List<String> HTTP_ANNOTATIONS = Arrays.asList(
+                "org/springframework/web/bind/annotation/RequestMapping",
+                "org/springframework/web/bind/annotation/GetMapping",
+                "org/springframework/web/bind/annotation/PostMapping",
+                "org/springframework/web/bind/annotation/PutMapping",
+                "org/springframework/web/bind/annotation/DeleteMapping",
+                "org/springframework/web/bind/annotation/PatchMapping"
+        );
+        private static final List<String> MQ_ANNOTATIONS = Arrays.asList(
+                "org/springframework/amqp/rabbit/annotation/RabbitListener",
+                "org/springframework/amqp/rabbit/annotation/RabbitHandler"
+        );
 
         public MethodInfoCollector() {
             super(Opcodes.ASM9);
@@ -176,11 +194,11 @@ public class ClassParser {
             if (IGNORE_NAME.contains(name)) {
                 return null;
             }
-            MethodInfo methodInfo = new MethodInfo();
+            final MethodInfo methodInfo = new MethodInfo();
             methodInfo.setMethodName(name);
             methodInfo.setSignature(descriptor);
             methodInfo.setFullClassName(fullClassName);
-            methodInfo.setMethodId(DigestUtils.md5DigestAsHex(methodInfo.getSignature().getBytes()));
+            methodInfo.setMethodId(DigestUtils.md5DigestAsHex((fullClassName + "." + name + descriptor).getBytes()));
 
             // 解析访问修饰符
             if ((access & Opcodes.ACC_PUBLIC) != 0) {
@@ -206,14 +224,185 @@ public class ClassParser {
             for (int i = 0; i < argumentTypes.length; i++) {
                 parameterTypes[i] = argumentTypes[i].getClassName();
             }
-            Gson gson = new Gson();
             methodInfo.setParameterTypes(gson.toJson(parameterTypes));
 
             Type returnType = Type.getReturnType(descriptor);
             methodInfo.setReturnType(returnType.getClassName());
 
+            // 默认入口类型
+            methodInfo.setEntryType("method");
+
             methodInfos.add(methodInfo);
-            return null; // 不需要访问方法体
+
+            // 返回MethodVisitor以访问方法注解和方法体指令
+            // 同时收集：1) 注解信息 2) 方法体指令（用于计算 method_body_hash）
+            return new MethodVisitor(Opcodes.ASM9) {
+                private final List<Map<String, Object>> annotations = new ArrayList<>();
+                // 方法体指令累积器：记录所有影响方法行为的指令，用于计算 hash
+                // 忽略调试信息（行号、局部变量名）和 frame（stack map）
+                private final StringBuilder bodyInstructions = new StringBuilder();
+                // Label 序号化：Label 对象的 toString 是内存地址，会变化，
+                // 用递增序号代替，保证相同指令序列产生相同 hash
+                private int labelCounter = 0;
+
+                @Override
+                public AnnotationVisitor visitAnnotation(String descriptor, boolean visible) {
+                    if (descriptor == null) {
+                        return null;
+                    }
+                    // descriptor 形如 "Lorg/springframework/web/bind/annotation/GetMapping;"
+                    String type = descriptor;
+                    if (type.startsWith("L") && type.endsWith(";")) {
+                        type = type.substring(1, type.length() - 1);
+                    }
+                    final String annotationType = type;
+
+                    final Map<String, Object> annotationMap = new LinkedHashMap<>();
+                    annotationMap.put("type", annotationType.replace('/', '.'));
+                    annotations.add(annotationMap);
+
+                    // 判断入口类型
+                    if (HTTP_ANNOTATIONS.contains(annotationType)) {
+                        methodInfo.setEntryType("http_entry");
+                    } else if (MQ_ANNOTATIONS.contains(annotationType)) {
+                        methodInfo.setEntryType("mq_entry");
+                    }
+
+                    return new AnnotationVisitor(Opcodes.ASM9) {
+                        @Override
+                        public void visit(String name, Object value) {
+                            annotationMap.put(name, value);
+                        }
+
+                        @Override
+                        public AnnotationVisitor visitArray(String name) {
+                            // 处理数组类型属性（如 path、value、method 等）
+                            final List<Object> arr = new ArrayList<>();
+                            annotationMap.put(name, arr);
+                            return new AnnotationVisitor(Opcodes.ASM9) {
+                                @Override
+                                public void visit(String name, Object value) {
+                                    arr.add(value);
+                                }
+                            };
+                        }
+
+                        @Override
+                        public AnnotationVisitor visitAnnotation(String name, String descriptor) {
+                            final Map<String, Object> nested = new LinkedHashMap<>();
+                            annotationMap.put(name, nested);
+                            return new AnnotationVisitor(Opcodes.ASM9) {
+                                @Override
+                                public void visit(String name, Object value) {
+                                    nested.put(name, value);
+                                }
+                            };
+                        }
+                    };
+                }
+
+                // ===== 方法体指令收集（用于计算 method_body_hash）=====
+                // 收集所有影响方法行为的指令，忽略调试信息和 frame
+
+                @Override
+                public void visitCode() {
+                    bodyInstructions.append("CODE;");
+                }
+
+                @Override
+                public void visitInsn(int opcode) {
+                    bodyInstructions.append("I:").append(opcode).append(';');
+                }
+
+                @Override
+                public void visitIntInsn(int opcode, int operand) {
+                    bodyInstructions.append("II:").append(opcode).append(',').append(operand).append(';');
+                }
+
+                @Override
+                public void visitVarInsn(int opcode, int var) {
+                    bodyInstructions.append("V:").append(opcode).append(',').append(var).append(';');
+                }
+
+                @Override
+                public void visitTypeInsn(int opcode, String type) {
+                    bodyInstructions.append("T:").append(opcode).append(',').append(type).append(';');
+                }
+
+                @Override
+                public void visitFieldInsn(int opcode, String owner, String name, String descriptor) {
+                    bodyInstructions.append("F:").append(opcode).append(',').append(owner).append(',')
+                            .append(name).append(',').append(descriptor).append(';');
+                }
+
+                @Override
+                public void visitMethodInsn(int opcode, String owner, String name, String descriptor, boolean isInterface) {
+                    bodyInstructions.append("M:").append(opcode).append(',').append(owner).append(',')
+                            .append(name).append(',').append(descriptor).append(',').append(isInterface).append(';');
+                }
+
+                @Override
+                public void visitInvokeDynamicInsn(String name, String descriptor, Handle handle, Object... bootstrapMethodArguments) {
+                    bodyInstructions.append("D:").append(name).append(',').append(descriptor).append(';');
+                }
+
+                @Override
+                public void visitJumpInsn(int opcode, Label label) {
+                    // label 用序号代替，保证相同指令序列产生相同 hash
+                    bodyInstructions.append("J:").append(opcode).append(',').append(labelCounter++).append(';');
+                }
+
+                @Override
+                public void visitLdcInsn(Object value) {
+                    bodyInstructions.append("L:").append(value).append(';');
+                }
+
+                @Override
+                public void visitIincInsn(int var, int increment) {
+                    bodyInstructions.append("INC:").append(var).append(',').append(increment).append(';');
+                }
+
+                @Override
+                public void visitTableSwitchInsn(int min, int max, Label dflt, Label... labels) {
+                    bodyInstructions.append("TS:").append(min).append(',').append(max).append(';');
+                }
+
+                @Override
+                public void visitLookupSwitchInsn(Label dflt, int[] keys, Label[] labels) {
+                    bodyInstructions.append("LS:").append(java.util.Arrays.toString(keys)).append(';');
+                }
+
+                @Override
+                public void visitMultiANewArrayInsn(String descriptor, int dims) {
+                    bodyInstructions.append("MA:").append(descriptor).append(',').append(dims).append(';');
+                }
+
+                @Override
+                public void visitLabel(Label label) {
+                    bodyInstructions.append("LBL:").append(labelCounter++).append(';');
+                }
+
+                // 忽略以下方法（调试信息或 frame，不影响方法行为）：
+                // - visitLineNumber(int line, Label start)
+                // - visitLocalVariable(String name, String descriptor, String signature, Label start, Label end, int index)
+                // - visitLocalVariableAnnotation(...)
+                // - visitFrame(int type, int numLocal, Object[] local, int numStack, Object[] stack)
+                // - visitParameter(String name, int access)
+                // - visitParameterAnnotation(int parameter, String descriptor, boolean visible)
+
+                @Override
+                public void visitEnd() {
+                    if (!annotations.isEmpty()) {
+                        methodInfo.setAnnotations(gson.toJson(annotations));
+                    }
+                    // 计算方法体指令的 md5
+                    // 抽象方法和原生方法没有方法体，bodyInstructions 为空，hash 也设为 null
+                    if (bodyInstructions.length() > 0) {
+                        methodInfo.setMethodBodyHash(
+                                DigestUtils.md5DigestAsHex(bodyInstructions.toString().getBytes()));
+                    }
+                }
+            };
         }
 
         public List<MethodInfo> getMethodInfos() {

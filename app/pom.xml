@@ -50,7 +50,7 @@
                 <groupId>org.springframework.boot</groupId>
                 <artifactId>spring-boot-maven-plugin</artifactId>
                 <configuration>
-                    <mainClass>com.example.jaranalyzer.app.Main</mainClass>
+                    <mainClass>com.example.jaranalyzer.Main</mainClass>
                 </configuration>
             </plugin>
         </plugins>

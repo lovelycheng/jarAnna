@@ -1,6 +1,11 @@
 -- 数据库表结构设计
 -- 用于存储jar包分析结果和方法调用链路
 
+-- 升级语句（用于已有库）：取消下面的注释执行即可升级
+-- ALTER TABLE method_info ADD COLUMN annotations TEXT COMMENT '方法注解（JSON格式存储，包含注解类型和属性，用于识别HTTP/MQ入口）' AFTER is_synchronized;
+-- ALTER TABLE method_info ADD COLUMN entry_type VARCHAR(16) DEFAULT 'method' COMMENT '入口类型（method/http_entry/mq_entry）' AFTER annotations;
+-- ALTER TABLE method_info ADD INDEX idx_entry_type (entry_type);
+
 -- 1. jar包信息表
 CREATE TABLE IF NOT EXISTS jar_info
 (
@@ -63,12 +68,17 @@ CREATE TABLE IF NOT EXISTS method_info
     is_final        BOOLEAN DEFAULT FALSE COMMENT '是否为final方法',
     is_native       BOOLEAN DEFAULT FALSE COMMENT '是否为native方法',
     is_synchronized BOOLEAN DEFAULT FALSE COMMENT '是否为synchronized方法',
+    annotations     TEXT COMMENT '方法注解（JSON格式存储，包含注解类型和属性，用于识别HTTP/MQ入口）',
+    entry_type      VARCHAR(16) DEFAULT 'method' COMMENT '入口类型（method/http_entry/mq_entry）',
+    method_body_hash VARCHAR(64) COMMENT '方法体字节码 hash（md5），用于检测方法体变更（签名相同但实现变化）',
     version         VARCHAR(32)     NOT NULL COMMENT '版本号',
     PRIMARY KEY (`id`),
     INDEX idx_full_class_name (full_class_name),
     INDEX idx_method_name (method_name),
     INDEX idx_class_id (class_id),
-    INDEX idx_version (version)
+    INDEX idx_version (version),
+    INDEX idx_entry_type (entry_type),
+    INDEX idx_jar_id (jar_id)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='方法信息表';
 
@@ -97,11 +107,13 @@ CREATE TABLE IF NOT EXISTS method_call
 CREATE TABLE IF NOT EXISTS version_info
 (
     id          bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '主键',
-    version_id  VARCHAR(64) PRIMARY KEY COMMENT '版本唯一标识符',
+    version_id  VARCHAR(64) NOT NULL COMMENT '版本唯一标识符',
     version     VARCHAR(32)     NOT NULL COMMENT '版本号',
     description TEXT COMMENT '版本描述',
     create_time DATETIME        NOT NULL COMMENT '创建时间',
     is_active   BOOLEAN DEFAULT TRUE COMMENT '是否为当前活跃版本',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY uk_version_id (version_id),
     INDEX idx_version (version),
     INDEX idx_is_active (is_active)
 ) ENGINE = InnoDB
@@ -110,17 +122,20 @@ CREATE TABLE IF NOT EXISTS version_info
 -- 6. 影响分析结果表
 CREATE TABLE IF NOT EXISTS impact_analysis_result
 (
-    id                 BIGINT AUTO_INCREMENT PRIMARY KEY,
-    analysis_id        VARCHAR(64),
-    source_branch      VARCHAR(128),
-    target_branch      VARCHAR(128),
-    repository_id      VARCHAR(64),
-    changed_method     VARCHAR(512),
-    affected_method    VARCHAR(512),
-    affected_interface VARCHAR(512),
-    call_chain         TEXT,
-    impact_level       INT,
-    analysis_time      DATETIME
+    id                  bigint unsigned NOT NULL AUTO_INCREMENT COMMENT '主键',
+    analysis_id         VARCHAR(64)     NOT NULL COMMENT '分析任务ID',
+    repository_id       VARCHAR(64)     NOT NULL COMMENT '代码仓ID',
+    source_branch       VARCHAR(64)     NOT NULL COMMENT '源分支',
+    target_branch       VARCHAR(64)     NOT NULL COMMENT '目标分支',
+    changed_method      VARCHAR(1024)   COMMENT '变更方法（完整方法名）',
+    affected_method     VARCHAR(1024)   COMMENT '受影响方法',
+    affected_interface  VARCHAR(1024)   COMMENT '受影响接口',
+    call_chain          TEXT            COMMENT '调用链',
+    impact_level        INT             COMMENT '影响级别（1=方法变更, 2=接口受影响）',
+    analysis_time       DATETIME        NOT NULL COMMENT '分析时间',
+    PRIMARY KEY (`id`),
+    INDEX idx_analysis_id (analysis_id),
+    INDEX idx_repository_branch (repository_id, source_branch, target_branch)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='影响分析结果表';
 

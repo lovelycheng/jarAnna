@@ -78,6 +78,7 @@ public class DataStorageService {
     /**
      * 批量保存方法信息
      * 为每个方法生成UUID，并维护方法全名到ID的映射，用于后续方法调用关系关联
+     * 同时通过 classIdMap 补齐 methodInfo.classId（ClassParser 未设置）
      * @param methodInfos 方法信息列表
      */
     @Transactional
@@ -85,6 +86,9 @@ public class DataStorageService {
         for (MethodInfo methodInfo : methodInfos) {
             if (methodInfo.getMethodId() == null || methodInfo.getMethodId().isEmpty()) {
                 methodInfo.setMethodId(CommonUtils.generateUUID());
+            }
+            if (methodInfo.getClassId() == null || methodInfo.getClassId().isEmpty()) {
+                methodInfo.setClassId(classIdMap.get(methodInfo.getFullClassName()));
             }
             String fullMethodName = methodInfo.getFullClassName() + "." + methodInfo.getMethodName() + methodInfo.getSignature();
             methodIdMap.put(fullMethodName, methodInfo.getMethodId());

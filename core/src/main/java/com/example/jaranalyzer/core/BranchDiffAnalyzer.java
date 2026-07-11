@@ -1,11 +1,13 @@
 package com.example.jaranalyzer.core;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.example.jaranalyzer.cloud.HuaweiCloudClient;
 import com.example.jaranalyzer.database.mapper.ImpactAnalysisResultMapper;
 import com.example.jaranalyzer.database.mapper.JarInfoMapper;
 import com.example.jaranalyzer.database.mapper.MethodCallMapper;
 import com.example.jaranalyzer.database.mapper.MethodInfoMapper;
 import com.example.jaranalyzer.model.*;
+import com.example.jaranalyzer.model.dto.CommitInfo;
 import com.example.jaranalyzer.model.dto.HttpInterfaceImpactDTO;
 import com.example.jaranalyzer.model.dto.ImpactAnalysisDTO;
 import com.example.jaranalyzer.utils.CommonUtils;
@@ -20,10 +22,19 @@ import java.util.stream.Collectors;
 /**
  * 分支差异分析器
  * 核心功能：
- * 1. 对比两个分支的代码，找出新增、删除的方法
- * 2. 追踪变更方法的影响范围，找出受影响的接口
- * 3. 构建完整的调用链，从变更方法追溯到HTTP接口
- * 
+ * 1. 对比两个版本的调用链快照，找出新增、删除、方法体变更的方法
+ * 2. 追踪变更方法的影响范围，找出受影响的 HTTP/MQ 接口
+ * 3. 构建完整的调用链，从变更方法追溯到入口方法
+ *
+ * 变更检测方式：
+ * - 新增方法：版本 B 有，版本 A 没有
+ * - 删除方法：版本 A 有，版本 B 没有
+ * - 方法体变更：两个版本都有相同签名，但 method_body_hash 不同（签名没变但实现改了）
+ *
+ * 入口识别方式：
+ * - 查 method_info.entry_type = 'http_entry' 或 'mq_entry'
+ * - 不再使用类名关键词判断
+ *
  * 使用MyBatis-Plus的LambdaQueryWrapper进行数据库查询
  */
 @Service
@@ -35,36 +46,51 @@ public class BranchDiffAnalyzer {
     private final MethodCallMapper methodCallMapper;
     private final ImpactAnalysisResultMapper impactAnalysisResultMapper;
     private final GitDiffService gitDiffService;
-
-    private static final Set<String> HTTP_METHOD_PREFIXES = new HashSet<>(Arrays.asList(
-            "get", "post", "put", "delete", "list", "create", "update", "remove", 
-            "find", "query", "save", "add", "edit", "search", "export", "import",
-            "handle", "process", "execute", "submit", "upload", "download"
-    ));
+    private final HuaweiCloudClient huaweiCloudClient;
 
     @Autowired
     public BranchDiffAnalyzer(JarInfoMapper jarInfoMapper,
                               MethodInfoMapper methodInfoMapper,
                               MethodCallMapper methodCallMapper,
                               ImpactAnalysisResultMapper impactAnalysisResultMapper,
-                              GitDiffService gitDiffService) {
+                              GitDiffService gitDiffService,
+                              HuaweiCloudClient huaweiCloudClient) {
         this.jarInfoMapper = jarInfoMapper;
         this.methodInfoMapper = methodInfoMapper;
         this.methodCallMapper = methodCallMapper;
         this.impactAnalysisResultMapper = impactAnalysisResultMapper;
         this.gitDiffService = gitDiffService;
+        this.huaweiCloudClient = huaweiCloudClient;
+    }
+
+    /**
+     * 方法差异结果
+     * 包含三类变更：新增、删除、方法体变更
+     */
+    private static class MethodDiff {
+        final Set<String> addedMethods = new HashSet<>();
+        final Set<String> removedMethods = new HashSet<>();
+        final Set<String> bodyChangedMethods = new HashSet<>();
+
+        Set<String> allChanged() {
+            Set<String> all = new HashSet<>();
+            all.addAll(addedMethods);
+            all.addAll(removedMethods);
+            all.addAll(bodyChangedMethods);
+            return all;
+        }
     }
 
     /**
      * 分析两个分支之间的代码差异
-     * 
+     *
      * 流程：
      * 1. 根据分支和仓库ID获取对应的版本号
-     * 2. 获取两个版本的所有方法
-     * 3. 计算新增方法和删除方法
+     * 2. 获取两个版本的所有方法（含 method_body_hash）
+     * 3. 计算三类变更：新增、删除、方法体变更
      * 4. 追踪每个变更方法影响的接口
      * 5. 保存分析结果到数据库
-     * 
+     *
      * @param repositoryId 代码仓库ID
      * @param sourceBranch 源分支（基准分支）
      * @param targetBranch 目标分支（变更分支）
@@ -72,7 +98,7 @@ public class BranchDiffAnalyzer {
      */
     public ImpactAnalysisDTO analyzeBranchDiff(String repositoryId, String sourceBranch, String targetBranch) {
         String analysisId = CommonUtils.generateUUID();
-        
+
         ImpactAnalysisDTO result = new ImpactAnalysisDTO();
         result.setAnalysisId(analysisId);
         result.setSourceBranch(sourceBranch);
@@ -87,21 +113,12 @@ public class BranchDiffAnalyzer {
             return result;
         }
 
-        Set<String> sourceMethods = getMethodsByVersion(sourceVersion);
-        Set<String> targetMethods = getMethodsByVersion(targetVersion);
+        MethodDiff diff = computeMethodDiff(sourceVersion, targetVersion);
+        Set<String> changedMethods = diff.allChanged();
 
-        Set<String> addedMethods = new HashSet<>(targetMethods);
-        addedMethods.removeAll(sourceMethods);
-
-        Set<String> removedMethods = new HashSet<>(sourceMethods);
-        removedMethods.removeAll(targetMethods);
-
-        Set<String> changedMethods = new HashSet<>();
-        changedMethods.addAll(addedMethods);
-        changedMethods.addAll(removedMethods);
-
-        log.info("分支差异分析: 新增方法={}, 删除方法={}, 变更方法={}", 
-                addedMethods.size(), removedMethods.size(), changedMethods.size());
+        log.info("分支差异分析: 新增={}, 删除={}, 方法体变更={}, 总变更={}",
+                diff.addedMethods.size(), diff.removedMethods.size(),
+                diff.bodyChangedMethods.size(), changedMethods.size());
 
         Map<String, Set<String>> affectedInterfaces = new HashMap<>();
         Set<String> allAffectedInterfaces = new HashSet<>();
@@ -122,7 +139,7 @@ public class BranchDiffAnalyzer {
     /**
      * 分析HTTP接口影响
      * 与analyzeBranchDiff不同，这个方法会追踪完整的调用链
-     * 
+     *
      * @param repositoryId 代码仓库ID
      * @param sourceBranch 源分支
      * @param targetBranch 目标分支
@@ -130,7 +147,7 @@ public class BranchDiffAnalyzer {
      */
     public HttpInterfaceImpactDTO analyzeHttpInterfaceImpact(String repositoryId, String sourceBranch, String targetBranch) {
         String analysisId = CommonUtils.generateUUID();
-        
+
         HttpInterfaceImpactDTO result = new HttpInterfaceImpactDTO();
         result.setAnalysisId(analysisId);
         result.setSourceBranch(sourceBranch);
@@ -145,30 +162,21 @@ public class BranchDiffAnalyzer {
             return result;
         }
 
-        Set<String> sourceMethods = getMethodsByVersion(sourceVersion);
-        Set<String> targetMethods = getMethodsByVersion(targetVersion);
+        MethodDiff diff = computeMethodDiff(sourceVersion, targetVersion);
+        Set<String> changedMethods = diff.allChanged();
 
-        Set<String> addedMethods = new HashSet<>(targetMethods);
-        addedMethods.removeAll(sourceMethods);
-
-        Set<String> removedMethods = new HashSet<>(sourceMethods);
-        removedMethods.removeAll(targetMethods);
-
-        Set<String> changedMethods = new HashSet<>();
-        changedMethods.addAll(addedMethods);
-        changedMethods.addAll(removedMethods);
-
-        log.info("HTTP接口影响分析: 新增方法={}, 删除方法={}, 变更方法={}", 
-                addedMethods.size(), removedMethods.size(), changedMethods.size());
+        log.info("HTTP接口影响分析: 新增={}, 删除={}, 方法体变更={}, 总变更={}",
+                diff.addedMethods.size(), diff.removedMethods.size(),
+                diff.bodyChangedMethods.size(), changedMethods.size());
 
         Map<String, List<HttpInterfaceImpactDTO.CallChainNode>> interfaceCallChains = new HashMap<>();
-        
+
         for (String changedMethod : changedMethods) {
             Map<String, List<HttpInterfaceImpactDTO.CallChainNode>> chains = traceToHttpInterfacesWithChain(changedMethod, targetVersion);
             for (Map.Entry<String, List<HttpInterfaceImpactDTO.CallChainNode>> entry : chains.entrySet()) {
                 String httpInterface = entry.getKey();
                 List<HttpInterfaceImpactDTO.CallChainNode> chain = entry.getValue();
-                
+
                 if (!interfaceCallChains.containsKey(httpInterface)) {
                     interfaceCallChains.put(httpInterface, chain);
                 }
@@ -178,6 +186,221 @@ public class BranchDiffAnalyzer {
         buildHttpInterfaceResult(result, interfaceCallChains, changedMethods, targetVersion);
 
         return result;
+    }
+
+    /**
+     * 计算两个版本的方法差异
+     * 三类变更：
+     * - addedMethods：版本 B 有，版本 A 没有
+     * - removedMethods：版本 A 有，版本 B 没有
+     * - bodyChangedMethods：两版本都有，但 method_body_hash 不同
+     *
+     * @param sourceVersion 基准版本（迭代开始）
+     * @param targetVersion 目标版本（迭代结束）
+     * @return MethodDiff 包含三类变更
+     */
+    private MethodDiff computeMethodDiff(String sourceVersion, String targetVersion) {
+        Map<String, MethodInfo> sourceMap = getMethodsByVersionWithHash(sourceVersion);
+        Map<String, MethodInfo> targetMap = getMethodsByVersionWithHash(targetVersion);
+
+        MethodDiff diff = new MethodDiff();
+
+        // 新增方法
+        for (String key : targetMap.keySet()) {
+            if (!sourceMap.containsKey(key)) {
+                diff.addedMethods.add(key);
+            }
+        }
+
+        // 删除方法
+        for (String key : sourceMap.keySet()) {
+            if (!targetMap.containsKey(key)) {
+                diff.removedMethods.add(key);
+            }
+        }
+
+        // 方法体变更：两版本都有，但 hash 不同
+        for (String key : sourceMap.keySet()) {
+            if (targetMap.containsKey(key)) {
+                MethodInfo s = sourceMap.get(key);
+                MethodInfo t = targetMap.get(key);
+                String sHash = s.getMethodBodyHash();
+                String tHash = t.getMethodBodyHash();
+
+                // 一边有 hash 一边没有（如从抽象方法变成具体方法），也算变更
+                if (sHash == null ? tHash != null : !sHash.equals(tHash)) {
+                    diff.bodyChangedMethods.add(key);
+                }
+            }
+        }
+
+        return diff;
+    }
+
+    /**
+     * 综合影响分析：快照对比 + merge commit 日志
+     *
+     * 工作方式：
+     * 1. 迭代开始时创建快照（sourceVersion）
+     * 2. 迭代结束时创建快照（targetVersion）
+     * 3. 对比两个快照，找出三类变更：新增、删除、方法体变更
+     * 4. 获取 release 分支最近 N 次 commit 的 diff（来自华为云 API）
+     * 5. 从 commit diff 解析变更方法，作为辅助验证
+     * 6. 综合生成影响分析报告：受影响的 HTTP/MQ 接口 + commit 上下文
+     *
+     * @param repositoryId 仓库 ID
+     * @param sourceVersion 基准版本号（迭代开始快照）
+     * @param targetVersion 目标版本号（迭代结束快照）
+     * @param branch release 分支名（用于查 commit）
+     * @param commitLimit 最近 N 次 commit（1-100）
+     * @return 综合影响分析结果
+     */
+    public ImpactAnalysisDTO analyzeImpact(String repositoryId,
+                                           String sourceVersion,
+                                           String targetVersion,
+                                           String branch,
+                                           int commitLimit) {
+        String analysisId = CommonUtils.generateUUID();
+
+        ImpactAnalysisDTO result = new ImpactAnalysisDTO();
+        result.setAnalysisId(analysisId);
+        result.setRepositoryId(repositoryId);
+        result.setSourceVersion(sourceVersion);
+        result.setTargetVersion(targetVersion);
+        result.setSourceBranch(branch);
+        result.setTargetBranch(branch);
+
+        // ============ 1. 快照对比 ============
+        MethodDiff diff = computeMethodDiff(sourceVersion, targetVersion);
+        Set<String> changedMethods = diff.allChanged();
+
+        result.setTotalAddedMethods(diff.addedMethods.size());
+        result.setTotalRemovedMethods(diff.removedMethods.size());
+        result.setTotalBodyChangedMethods(diff.bodyChangedMethods.size());
+        result.setTotalChangedMethods(changedMethods.size());
+
+        log.info("综合影响分析 - 快照对比: 新增={}, 删除={}, 方法体变更={}, 总变更={}",
+                diff.addedMethods.size(), diff.removedMethods.size(),
+                diff.bodyChangedMethods.size(), changedMethods.size());
+
+        // ============ 2. 追踪受影响的 HTTP/MQ 接口 ============
+        Map<String, Set<String>> affectedInterfaces = new HashMap<>();
+        Set<String> allAffectedInterfaces = new HashSet<>();
+
+        for (String changedMethod : changedMethods) {
+            Set<String> interfaces = traceToHttpInterfaces(changedMethod, targetVersion);
+            affectedInterfaces.put(changedMethod, interfaces);
+            allAffectedInterfaces.addAll(interfaces);
+        }
+
+        result.setTotalAffectedInterfaces(allAffectedInterfaces.size());
+
+        // ============ 3. 获取最近 N 次 commit（华为云 API）============
+        List<CommitInfo> commits = fetchCommitsFromCloud(repositoryId, branch, commitLimit);
+
+        // 解析每个 commit 的 diff，提取变更方法
+        for (CommitInfo commit : commits) {
+            Set<String> commitChangedMethods = gitDiffService.extractChangedMethodsFromFileDiffs(commit.getDiffs());
+            commit.setChangedMethods(commitChangedMethods);
+        }
+
+        // ============ 4. 组装结果 ============
+        // 4.1 变更方法 + 关联 commit
+        List<ImpactAnalysisDTO.ChangedMethodImpact> changedMethodImpacts = new ArrayList<>();
+        for (String changedMethod : changedMethods) {
+            ImpactAnalysisDTO.ChangedMethodImpact impact = new ImpactAnalysisDTO.ChangedMethodImpact();
+            impact.setFullMethodName(changedMethod);
+
+            String[] parts = parseFullMethodName(changedMethod);
+            impact.setClassName(parts[0]);
+            impact.setMethodName(parts[1]);
+
+            // 设置变更类型
+            if (diff.addedMethods.contains(changedMethod)) {
+                impact.setChangeType("added");
+            } else if (diff.removedMethods.contains(changedMethod)) {
+                impact.setChangeType("removed");
+            } else {
+                impact.setChangeType("body_changed");
+            }
+
+            // 关联 commit：如果该变更方法的 类名.方法名 出现在某个 commit 的 changedMethods 里
+            String methodKey = parts[0] + "." + parts[1];
+            for (CommitInfo commit : commits) {
+                if (commit.getChangedMethods().contains(methodKey)) {
+                    impact.getRelatedCommitIds().add(commit.getShortId() != null
+                            ? commit.getShortId() : commit.getCommitId());
+                }
+            }
+
+            // 受影响接口
+            Set<String> interfaces = affectedInterfaces.getOrDefault(changedMethod, Collections.emptySet());
+            for (String iface : interfaces) {
+                ImpactAnalysisDTO.AffectedInterface affectedInterface = new ImpactAnalysisDTO.AffectedInterface();
+                affectedInterface.setFullMethodName(iface);
+
+                String[] ifaceParts = parseFullMethodName(iface);
+                affectedInterface.setClassName(ifaceParts[0]);
+                affectedInterface.setInterfaceName(ifaceParts[1]);
+                affectedInterface.setHttpMethod(inferHttpMethod(iface, targetVersion));
+
+                impact.getAffectedInterfaces().add(affectedInterface);
+            }
+
+            changedMethodImpacts.add(impact);
+        }
+        result.setChangedMethods(changedMethodImpacts);
+        result.setAffectedInterfaces(new ArrayList<>(allAffectedInterfaces));
+
+        // 4.2 commit 上下文
+        List<ImpactAnalysisDTO.CommitContext> commitContexts = commits.stream()
+                .map(this::convertToCommitContext)
+                .collect(Collectors.toList());
+        result.setCommits(commitContexts);
+
+        // ============ 5. 保存分析结果 ============
+        saveAnalysisResults(analysisId, repositoryId, branch, branch, changedMethods, affectedInterfaces);
+
+        log.info("综合影响分析完成: 变更方法={}, 受影响接口={}, commit 上下文={}",
+                changedMethods.size(), allAffectedInterfaces.size(), commits.size());
+
+        return result;
+    }
+
+    /**
+     * 从华为云获取最近 N 次 commit（含 diff）
+     * 如果华为云 API 不可用或失败，返回空列表，不影响快照对比结果
+     */
+    private List<CommitInfo> fetchCommitsFromCloud(String repositoryId, String branch, int commitLimit) {
+        if (commitLimit <= 0) {
+            return Collections.emptyList();
+        }
+
+        try {
+            return huaweiCloudClient.listCommitsWithDiff(repositoryId, branch, commitLimit, null, null);
+        } catch (Exception e) {
+            log.warn("获取华为云 commit 失败，跳过 commit 上下文: repoId={}, branch={}, err={}",
+                    repositoryId, branch, e.getMessage());
+            return Collections.emptyList();
+        }
+    }
+
+    /**
+     * CommitInfo → CommitContext 转换
+     */
+    private ImpactAnalysisDTO.CommitContext convertToCommitContext(CommitInfo commit) {
+        ImpactAnalysisDTO.CommitContext ctx = new ImpactAnalysisDTO.CommitContext();
+        ctx.setCommitId(commit.getCommitId());
+        ctx.setShortId(commit.getShortId());
+        ctx.setTitle(commit.getTitle());
+        ctx.setMessage(commit.getMessage());
+        ctx.setAuthor(commit.getAuthor());
+        ctx.setAuthorEmail(commit.getAuthorEmail());
+        ctx.setCommittedDate(commit.getCommittedDate());
+        ctx.setMergeCommit(commit.isMergeCommit());
+        ctx.setChangedFileCount(commit.getDiffs() != null ? commit.getDiffs().size() : 0);
+        ctx.setChangedMethods(new ArrayList<>(commit.getChangedMethods()));
+        return ctx;
     }
 
     /**
@@ -196,18 +419,22 @@ public class BranchDiffAnalyzer {
     }
 
     /**
-     * 获取指定版本的所有方法
-     * 将方法的完整类名、方法名、签名组合成唯一标识
+     * 获取指定版本的所有方法（含 method_body_hash）
+     * key = 完整方法标识（类名.方法名+描述符），value = MethodInfo
      */
-    private Set<String> getMethodsByVersion(String version) {
+    private Map<String, MethodInfo> getMethodsByVersionWithHash(String version) {
         LambdaQueryWrapper<MethodInfo> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(MethodInfo::getVersion, version)
-               .select(MethodInfo::getFullClassName, MethodInfo::getMethodName, MethodInfo::getSignature);
-        
+               .select(MethodInfo::getFullClassName, MethodInfo::getMethodName,
+                       MethodInfo::getSignature, MethodInfo::getMethodBodyHash,
+                       MethodInfo::getEntryType, MethodInfo::getAnnotations);
+
         List<MethodInfo> methods = methodInfoMapper.selectList(wrapper);
         return methods.stream()
-                .map(m -> m.getFullClassName() + "." + m.getMethodName() + m.getSignature())
-                .collect(Collectors.toSet());
+                .collect(Collectors.toMap(
+                        m -> m.getFullClassName() + "." + m.getMethodName() + m.getSignature(),
+                        m -> m,
+                        (a, b) -> a));
     }
 
     /**
@@ -321,75 +548,85 @@ public class BranchDiffAnalyzer {
     }
 
     /**
-     * 判断方法是否是HTTP接口方法
-     * 条件：
-     * 1. 所在类是Controller类（类名包含controller/api/facade/resource/endpoint等）
-     * 2. 访问修饰符是public
-     * 3. 不是静态方法
+     * 判断方法是否是 HTTP/MQ 接口方法
+     * 基于 method_info.entry_type 字段判断（http_entry / mq_entry）
+     * 不再使用类名关键词判断
      */
     private boolean isHttpInterfaceMethod(String fullMethodName, String version) {
         if (fullMethodName == null || !fullMethodName.contains(".")) {
             return false;
         }
 
-        String className = fullMethodName.substring(0, fullMethodName.lastIndexOf("."));
-        String methodName = fullMethodName.substring(fullMethodName.lastIndexOf(".") + 1);
-        
-        if (methodName.contains("(")) {
-            methodName = methodName.substring(0, methodName.indexOf("("));
-        }
+        // 解析类名和方法名
+        // fullMethodName 格式：com.example.Foo.bar(ILjava/lang/String;)V
+        int parenIdx = fullMethodName.indexOf('(');
+        String beforeParen = parenIdx > 0 ? fullMethodName.substring(0, parenIdx) : fullMethodName;
+        int lastDot = beforeParen.lastIndexOf('.');
+        if (lastDot < 0) return false;
 
-        if (!isControllerClass(className)) {
-            return false;
-        }
+        String className = beforeParen.substring(0, lastDot);
+        String methodName = beforeParen.substring(lastDot + 1);
 
         LambdaQueryWrapper<MethodInfo> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(MethodInfo::getFullClassName, className)
+               .eq(MethodInfo::getMethodName, methodName)
                .eq(MethodInfo::getVersion, version)
-               .select(MethodInfo::getMethodName, MethodInfo::getAccessModifier, MethodInfo::getIsStatic);
-        
-        List<MethodInfo> methods = methodInfoMapper.selectList(wrapper);
-        
-        for (MethodInfo method : methods) {
-            if (method.getMethodName().equals(methodName)) {
-                if ("public".equals(method.getAccessModifier()) && !method.getIsStatic()) {
-                    return true;
-                }
-            }
+               .in(MethodInfo::getEntryType, "http_entry", "mq_entry")
+               .last("LIMIT 1");
+
+        MethodInfo method = methodInfoMapper.selectOne(wrapper);
+        return method != null;
+    }
+
+    /**
+     * 从方法注解推断 HTTP 方法类型
+     * 解析 annotations JSON，找 @GetMapping/@PostMapping 等注解
+     * 如果是 MQ 入口，返回 "MQ"
+     * 默认返回 "POST"
+     */
+    private String inferHttpMethod(String fullMethodName, String version) {
+        if (fullMethodName == null) return "POST";
+
+        // 解析类名和方法名
+        int parenIdx = fullMethodName.indexOf('(');
+        String beforeParen = parenIdx > 0 ? fullMethodName.substring(0, parenIdx) : fullMethodName;
+        int lastDot = beforeParen.lastIndexOf('.');
+        if (lastDot < 0) return "POST";
+
+        String className = beforeParen.substring(0, lastDot);
+        String methodName = beforeParen.substring(lastDot + 1);
+
+        LambdaQueryWrapper<MethodInfo> wrapper = new LambdaQueryWrapper<>();
+        wrapper.eq(MethodInfo::getFullClassName, className)
+               .eq(MethodInfo::getMethodName, methodName)
+               .eq(MethodInfo::getVersion, version)
+               .select(MethodInfo::getAnnotations, MethodInfo::getEntryType)
+               .last("LIMIT 1");
+
+        MethodInfo method = methodInfoMapper.selectOne(wrapper);
+        if (method == null) return "POST";
+
+        // MQ 入口
+        if ("mq_entry".equals(method.getEntryType())) {
+            return "MQ";
         }
-        
-        return false;
-    }
 
-    /**
-     * 判断类是否是Controller类
-     * 根据类名关键字判断，包含controller、api、facade、resource、endpoint等
-     */
-    private boolean isControllerClass(String className) {
-        String lowerClassName = className.toLowerCase();
-        return lowerClassName.contains("controller") || 
-               lowerClassName.contains("api") && !lowerClassName.contains("impl") ||
-               lowerClassName.contains("facade") && !lowerClassName.contains("impl") ||
-               lowerClassName.contains("resource") ||
-               lowerClassName.contains("endpoint");
-    }
+        String annotations = method.getAnnotations();
+        if (annotations == null || annotations.isEmpty()) return "POST";
 
-    /**
-     * 根据方法名推断HTTP方法类型
-     * 根据方法名前缀判断是GET、POST、PUT还是DELETE
-     */
-    private String inferHttpMethod(String methodName) {
-        String lowerName = methodName.toLowerCase();
-        if (lowerName.startsWith("get") || lowerName.startsWith("find") || 
-            lowerName.startsWith("list") || lowerName.startsWith("query") || lowerName.startsWith("search")) {
-            return "GET";
-        } else if (lowerName.startsWith("post") || lowerName.startsWith("create") || 
-                   lowerName.startsWith("add") || lowerName.startsWith("save") || lowerName.startsWith("upload")) {
-            return "POST";
-        } else if (lowerName.startsWith("put") || lowerName.startsWith("update") || lowerName.startsWith("edit")) {
-            return "PUT";
-        } else if (lowerName.startsWith("delete") || lowerName.startsWith("remove")) {
-            return "DELETE";
+        // annotations JSON 格式：[{"type":"org.springframework...GetMapping","value":["/path"]}, ...]
+        // 用 contains 简单匹配（JSON 结构固定，不会误判）
+        if (annotations.contains("GetMapping")) return "GET";
+        if (annotations.contains("PostMapping")) return "POST";
+        if (annotations.contains("PutMapping")) return "PUT";
+        if (annotations.contains("DeleteMapping")) return "DELETE";
+        if (annotations.contains("PatchMapping")) return "PATCH";
+        // 兼容 @RequestMapping(method = RequestMethod.GET)
+        if (annotations.contains("RequestMapping")) {
+            if (annotations.contains("GET")) return "GET";
+            if (annotations.contains("POST")) return "POST";
+            if (annotations.contains("PUT")) return "PUT";
+            if (annotations.contains("DELETE")) return "DELETE";
         }
         return "POST";
     }
@@ -417,11 +654,11 @@ public class BranchDiffAnalyzer {
             for (String iface : interfaces) {
                 ImpactAnalysisDTO.AffectedInterface affectedInterface = new ImpactAnalysisDTO.AffectedInterface();
                 affectedInterface.setFullMethodName(iface);
-                
+
                 String[] ifaceParts = parseFullMethodName(iface);
                 affectedInterface.setClassName(ifaceParts[0]);
                 affectedInterface.setInterfaceName(ifaceParts[1]);
-                affectedInterface.setHttpMethod(inferHttpMethod(ifaceParts[1]));
+                affectedInterface.setHttpMethod(inferHttpMethod(iface, targetVersion));
                 
                 impact.getAffectedInterfaces().add(affectedInterface);
             }
@@ -456,7 +693,7 @@ public class BranchDiffAnalyzer {
             String[] parts = parseFullMethodName(httpInterface);
             change.setClassName(parts[0]);
             change.setMethodName(parts[1]);
-            change.setHttpMethod(inferHttpMethod(parts[1]));
+            change.setHttpMethod(inferHttpMethod(httpInterface, version));
             
             for (HttpInterfaceImpactDTO.CallChainNode node : chain) {
                 if (!node.getFullMethodName().equals(httpInterface)) {

@@ -229,9 +229,38 @@ public class CoreService {
      * @return HTTP接口影响分析结果，包含受影响接口及其调用链信息
      */
     public HttpInterfaceImpactDTO analyzeHttpInterfaceImpact(String repositoryId, String sourceBranch, String targetBranch) {
-        log.info("开始分析HTTP接口影响: repositoryId={}, sourceBranch={}, targetBranch={}", 
+        log.info("开始分析HTTP接口影响: repositoryId={}, sourceBranch={}, targetBranch={}",
                 repositoryId, sourceBranch, targetBranch);
         return branchDiffAnalyzer.analyzeHttpInterfaceImpact(repositoryId, sourceBranch, targetBranch);
+    }
+
+    /**
+     * 综合影响分析：快照对比 + merge commit 日志
+     *
+     * <p>工作方式：
+     * <ul>
+     *   <li>迭代开始时创建 release JAR 的调用链快照（sourceVersion）</li>
+     *   <li>迭代结束时创建 release JAR 的调用链快照（targetVersion）</li>
+     *   <li>对比两个快照差异（新增/删除/方法体变更）</li>
+     *   <li>结合 release 分支最近 N 次 merge commit 的提交日志</li>
+     *   <li>生成受影响的接口信息 + commit 上下文</li>
+     * </ul>
+     *
+     * @param repositoryId 代码仓 ID
+     * @param sourceVersion 基准版本号（迭代开始快照）
+     * @param targetVersion 目标版本号（迭代结束快照）
+     * @param branch release 分支名（用于查 commit）
+     * @param commitLimit 最近 N 次 commit（1-100，0 表示不查 commit）
+     * @return 综合影响分析结果
+     */
+    public ImpactAnalysisDTO analyzeImpact(String repositoryId,
+                                           String sourceVersion,
+                                           String targetVersion,
+                                           String branch,
+                                           int commitLimit) {
+        log.info("开始综合影响分析: repositoryId={}, sourceVersion={}, targetVersion={}, branch={}, commitLimit={}",
+                repositoryId, sourceVersion, targetVersion, branch, commitLimit);
+        return branchDiffAnalyzer.analyzeImpact(repositoryId, sourceVersion, targetVersion, branch, commitLimit);
     }
 
     /**
