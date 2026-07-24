@@ -5,7 +5,6 @@ import com.example.jaranalyzer.model.ClassInfo;
 import com.example.jaranalyzer.model.enums.ServiceType;
 import com.google.gson.Gson;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.SpringBootTest;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -17,7 +16,6 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * ClassParser注解解析功能测试
  */
-//@SpringBootTest
 public class ClassParserAnnotationTest {
 
     private ClassParser classParser = new ClassParser();

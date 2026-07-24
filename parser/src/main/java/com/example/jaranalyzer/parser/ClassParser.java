@@ -423,6 +423,9 @@ public class ClassParser {
         private String jarId;
         private String version;
         private String packagePrefix;
+        // 类的继承信息（在 visit 时记录，在 visitEnd 时生成继承边）
+        private String superName;
+        private String[] interfaces;
 
         public MethodCallCollector(String jarId, String version, String packagePrefix) {
             super(Opcodes.ASM9);
@@ -434,6 +437,49 @@ public class ClassParser {
         @Override
         public void visit(int version, int access, String name, String signature, String superName, String[] interfaces) {
             this.currentClassName = name.replace('/', '.');
+            this.superName = superName != null ? superName.replace('/', '.') : null;
+            this.interfaces = interfaces;
+            if (this.interfaces != null) {
+                for (int i = 0; i < this.interfaces.length; i++) {
+                    this.interfaces[i] = this.interfaces[i].replace('/', '.');
+                }
+            }
+        }
+
+        @Override
+        public void visitEnd() {
+            // 生成 INHERITS/IMPLEMENTS 边（类级别，caller=子类名, callee=父类名）
+            // 这些边用于影响分析时追踪继承链：改父类方法 → 找到子类重写方法
+            if (packagePrefix != null && !packagePrefix.isEmpty()) {
+                if (!currentClassName.startsWith(packagePrefix)) {
+                    return;
+                }
+            }
+
+            // INHERITS 边：子类 → 父类
+            // 排除 java.lang.Object（所有类都继承它，没有意义）
+            if (superName != null && !superName.equals("java.lang.Object")) {
+                MethodCall inheritEdge = new MethodCall();
+                inheritEdge.setCallerFullMethod(currentClassName);
+                inheritEdge.setCalleeFullMethod(superName);
+                inheritEdge.setJarId(jarId);
+                inheritEdge.setVersion(version);
+                inheritEdge.setCallType("INHERITS");
+                methodCalls.add(inheritEdge);
+            }
+
+            // IMPLEMENTS 边：实现类 → 接口
+            if (interfaces != null) {
+                for (String iface : interfaces) {
+                    MethodCall implEdge = new MethodCall();
+                    implEdge.setCallerFullMethod(currentClassName);
+                    implEdge.setCalleeFullMethod(iface);
+                    implEdge.setJarId(jarId);
+                    implEdge.setVersion(version);
+                    implEdge.setCallType("IMPLEMENTS");
+                    methodCalls.add(implEdge);
+                }
+            }
         }
 
         @Override

@@ -87,6 +87,12 @@ public class ImpactAnalysisDTO {
         private String path;
         private int callDepth;
         private String callChain;
+
+        /** 风险级别：critical / high / medium / low，按 BFS hop 深度映射 */
+        private String riskLevel;
+
+        /** 是否跨包：变更方法所在包与入口方法所在包不同时为 true */
+        private boolean crossPackage;
     }
 
     /**

@@ -120,13 +120,13 @@ public class BranchDiffAnalyzer {
                 diff.addedMethods.size(), diff.removedMethods.size(),
                 diff.bodyChangedMethods.size(), changedMethods.size());
 
-        Map<String, Set<String>> affectedInterfaces = new HashMap<>();
+        Map<String, Map<String, Integer>> affectedInterfaces = new HashMap<>();
         Set<String> allAffectedInterfaces = new HashSet<>();
 
         for (String changedMethod : changedMethods) {
-            Set<String> interfaces = traceToHttpInterfaces(changedMethod, targetVersion);
+            Map<String, Integer> interfaces = traceToHttpInterfaces(changedMethod, targetVersion);
             affectedInterfaces.put(changedMethod, interfaces);
-            allAffectedInterfaces.addAll(interfaces);
+            allAffectedInterfaces.addAll(interfaces.keySet());
         }
 
         buildResult(result, changedMethods, affectedInterfaces, allAffectedInterfaces, sourceVersion, targetVersion);
@@ -284,13 +284,13 @@ public class BranchDiffAnalyzer {
                 diff.bodyChangedMethods.size(), changedMethods.size());
 
         // ============ 2. 追踪受影响的 HTTP/MQ 接口 ============
-        Map<String, Set<String>> affectedInterfaces = new HashMap<>();
+        Map<String, Map<String, Integer>> affectedInterfaces = new HashMap<>();
         Set<String> allAffectedInterfaces = new HashSet<>();
 
         for (String changedMethod : changedMethods) {
-            Set<String> interfaces = traceToHttpInterfaces(changedMethod, targetVersion);
+            Map<String, Integer> interfaces = traceToHttpInterfaces(changedMethod, targetVersion);
             affectedInterfaces.put(changedMethod, interfaces);
-            allAffectedInterfaces.addAll(interfaces);
+            allAffectedInterfaces.addAll(interfaces.keySet());
         }
 
         result.setTotalAffectedInterfaces(allAffectedInterfaces.size());
@@ -334,8 +334,10 @@ public class BranchDiffAnalyzer {
             }
 
             // 受影响接口
-            Set<String> interfaces = affectedInterfaces.getOrDefault(changedMethod, Collections.emptySet());
-            for (String iface : interfaces) {
+            Map<String, Integer> interfaces = affectedInterfaces.getOrDefault(changedMethod, Collections.emptyMap());
+            for (Map.Entry<String, Integer> entry : interfaces.entrySet()) {
+                String iface = entry.getKey();
+                int hop = entry.getValue();
                 ImpactAnalysisDTO.AffectedInterface affectedInterface = new ImpactAnalysisDTO.AffectedInterface();
                 affectedInterface.setFullMethodName(iface);
 
@@ -343,6 +345,9 @@ public class BranchDiffAnalyzer {
                 affectedInterface.setClassName(ifaceParts[0]);
                 affectedInterface.setInterfaceName(ifaceParts[1]);
                 affectedInterface.setHttpMethod(inferHttpMethod(iface, targetVersion));
+                affectedInterface.setCallDepth(hop);
+                affectedInterface.setRiskLevel(hopToRiskLevel(hop));
+                affectedInterface.setCrossPackage(isCrossPackage(changedMethod, iface));
 
                 impact.getAffectedInterfaces().add(affectedInterface);
             }
@@ -441,30 +446,59 @@ public class BranchDiffAnalyzer {
      * 追踪方法到HTTP接口的调用路径（不包含完整调用链）
      * 使用BFS广度优先搜索，从变更方法开始向上遍历所有调用者
      * 直到找到HTTP接口方法（通常是Controller层的public非静态方法）
+     *
+     * BFS 同时沿两条边追踪：
+     * 1. CALLS 边（谁调用了变更方法）—— 通过 findCallers
+     * 2. INHERITS/IMPLEMENTS 边（谁重写了变更方法）—— 通过 findOverriders
+     *
+     * @return Map<入口方法全名, BFS hop 深度>，hop=0 表示变更方法本身就是入口
      */
-    private Set<String> traceToHttpInterfaces(String changedMethod, String version) {
-        Set<String> visited = new HashSet<>();
-        Set<String> interfaces = new HashSet<>();
+    private Map<String, Integer> traceToHttpInterfaces(String changedMethod, String version) {
+        Map<String, Integer> visited = new HashMap<>();
+        Map<String, Integer> interfaces = new LinkedHashMap<>();
         Queue<String> queue = new LinkedList<>();
-        
+
         queue.offer(changedMethod);
-        visited.add(changedMethod);
+        visited.put(changedMethod, 0);
+
+        // 变更方法自身就是 HTTP/MQ 入口时，直接作为 critical（hop=0）受影响接口
+        // 例如新增了一个 Controller 方法，它本身就是入口
+        if (isHttpInterfaceMethod(changedMethod, version)) {
+            interfaces.put(changedMethod, 0);
+        }
 
         while (!queue.isEmpty()) {
             String currentMethod = queue.poll();
-            
+            int currentHop = visited.get(currentMethod);
+
+            // 1. 沿 CALLS 边向上找调用者
             List<String> callers = findCallers(currentMethod, version);
-            
             for (String caller : callers) {
-                if (visited.contains(caller)) {
+                if (visited.containsKey(caller)) {
                     continue;
                 }
-                visited.add(caller);
-                
+                visited.put(caller, currentHop + 1);
+
                 if (isHttpInterfaceMethod(caller, version)) {
-                    interfaces.add(caller);
+                    interfaces.put(caller, currentHop + 1);
                 } else {
                     queue.offer(caller);
+                }
+            }
+
+            // 2. 沿 INHERITS/IMPLEMENTS 边找重写方法（子类重写了父类方法）
+            // 这样改父类方法时，能追踪到子类重写方法及其调用者
+            List<String> overriders = findOverriders(currentMethod, version);
+            for (String overrider : overriders) {
+                if (visited.containsKey(overrider)) {
+                    continue;
+                }
+                visited.put(overrider, currentHop + 1);
+
+                if (isHttpInterfaceMethod(overrider, version)) {
+                    interfaces.put(overrider, currentHop + 1);
+                } else {
+                    queue.offer(overrider);
                 }
             }
         }
@@ -533,18 +567,125 @@ public class BranchDiffAnalyzer {
     /**
      * 查找调用了指定方法的所有方法（调用者）
      * 通过MethodCall表中的calleeFullMethod字段查询
+     * 只查 CALLS 类型的边（VIRTUAL/STATIC/SPECIAL/INTERFACE/DYNAMIC），
+     * 排除 INHERITS/IMPLEMENTS 边（那些是类级别的继承关系，caller 存的是类名不是方法名）
      */
     private List<String> findCallers(String fullMethodName, String version) {
         LambdaQueryWrapper<MethodCall> wrapper = new LambdaQueryWrapper<>();
         wrapper.eq(MethodCall::getCalleeFullMethod, fullMethodName)
                .eq(MethodCall::getVersion, version)
+               .notIn(MethodCall::getCallType, Arrays.asList("INHERITS", "IMPLEMENTS"))
                .select(MethodCall::getCallerFullMethod);
-        
+
         List<MethodCall> calls = methodCallMapper.selectList(wrapper);
         return calls.stream()
                 .map(MethodCall::getCallerFullMethod)
                 .distinct()
                 .collect(Collectors.toList());
+    }
+
+    /**
+     * 查找重写了指定方法的子类方法（沿 INHERITS/IMPLEMENTS 边）
+     *
+     * method_call 表中 INHERITS/IMPLEMENTS 边的存储格式：
+     * - caller_full_method = 子类名（如 com.example.ChildClass）
+     * - callee_full_method = 父类名（如 com.example.ParentClass）
+     * - call_type = "INHERITS" 或 "IMPLEMENTS"
+     *
+     * 本方法的逻辑：
+     * 1. 从 fullMethodName 解析出父类名和方法名+签名
+     * 2. 查 method_call 表：callee = 父类名 且 callType IN (INHERITS, IMPLEMENTS) → 得到子类列表
+     * 3. 查 method_info 表：子类中是否有同名同签名方法 → 返回子类的对应方法全名
+     *
+     * @param fullMethodName 父类方法全名（com.example.ParentClass.foo(ILjava/lang/String;)V）
+     * @param version 版本号
+     * @return 重写方法的全名列表
+     */
+    private List<String> findOverriders(String fullMethodName, String version) {
+        if (fullMethodName == null || !fullMethodName.contains(".")) {
+            return Collections.emptyList();
+        }
+
+        // 解析类名和方法名+签名
+        // fullMethodName 格式：com.example.ParentClass.foo(ILjava/lang/String;)V
+        int parenIdx = fullMethodName.indexOf('(');
+        String beforeParen = parenIdx > 0 ? fullMethodName.substring(0, parenIdx) : fullMethodName;
+        String methodSignature = parenIdx > 0 ? fullMethodName.substring(parenIdx) : "";
+        int lastDot = beforeParen.lastIndexOf('.');
+        if (lastDot < 0) return Collections.emptyList();
+
+        String parentClassName = beforeParen.substring(0, lastDot);
+        String methodName = beforeParen.substring(lastDot + 1);
+
+        // 1. 查 INHERITS/IMPLEMENTS 边，找到所有子类
+        LambdaQueryWrapper<MethodCall> inheritWrapper = new LambdaQueryWrapper<>();
+        inheritWrapper.eq(MethodCall::getCalleeFullMethod, parentClassName)
+                      .eq(MethodCall::getVersion, version)
+                      .in(MethodCall::getCallType, Arrays.asList("INHERITS", "IMPLEMENTS"))
+                      .select(MethodCall::getCallerFullMethod);
+
+        List<MethodCall> inheritEdges = methodCallMapper.selectList(inheritWrapper);
+        if (inheritEdges.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        // 2. 在子类中查找同名同签名方法
+        List<String> childClasses = inheritEdges.stream()
+                .map(MethodCall::getCallerFullMethod)
+                .distinct()
+                .collect(Collectors.toList());
+
+        LambdaQueryWrapper<MethodInfo> methodWrapper = new LambdaQueryWrapper<>();
+        methodWrapper.in(MethodInfo::getFullClassName, childClasses)
+                     .eq(MethodInfo::getMethodName, methodName)
+                     .eq(MethodInfo::getSignature, methodSignature)
+                     .eq(MethodInfo::getVersion, version)
+                     .select(MethodInfo::getFullClassName, MethodInfo::getMethodName,
+                             MethodInfo::getSignature);
+
+        List<MethodInfo> overriders = methodInfoMapper.selectList(methodWrapper);
+        return overriders.stream()
+                .map(m -> m.getFullClassName() + "." + m.getMethodName() + m.getSignature())
+                .collect(Collectors.toList());
+    }
+
+    /**
+     * BFS hop 深度映射到风险级别
+     * hop=0 → critical（变更方法本身就是入口）
+     * hop=1 → high（入口直接调用了变更方法）
+     * hop=2 → medium（隔了一层）
+     * hop≥3 → low（间接影响）
+     */
+    private String hopToRiskLevel(int hop) {
+        if (hop <= 0) return "critical";
+        if (hop == 1) return "high";
+        if (hop == 2) return "medium";
+        return "low";
+    }
+
+    /**
+     * 判断变更方法和入口方法是否跨包
+     * 比较两个方法全名的类名部分，提取包名进行比较
+     */
+    private boolean isCrossPackage(String changedMethod, String interfaceMethod) {
+        String changedPackage = extractPackageName(changedMethod);
+        String interfacePackage = extractPackageName(interfaceMethod);
+        return !changedPackage.equals(interfacePackage);
+    }
+
+    /**
+     * 从方法全名提取包名
+     * 如 com.example.Foo.bar()V → com.example
+     */
+    private String extractPackageName(String fullMethodName) {
+        if (fullMethodName == null) return "";
+        int parenIdx = fullMethodName.indexOf('(');
+        String beforeParen = parenIdx > 0 ? fullMethodName.substring(0, parenIdx) : fullMethodName;
+        int lastDot = beforeParen.lastIndexOf('.');
+        if (lastDot <= 0) return "";
+        String className = beforeParen.substring(0, lastDot);
+        int pkgEnd = className.lastIndexOf('.');
+        return pkgEnd > 0 ? className.substring(0, pkgEnd) : "";
     }
 
     /**
@@ -636,22 +777,24 @@ public class BranchDiffAnalyzer {
      * 将变更方法和受影响接口组装成DTO返回
      */
     private void buildResult(ImpactAnalysisDTO result, Set<String> changedMethods,
-                            Map<String, Set<String>> affectedInterfaces,
+                            Map<String, Map<String, Integer>> affectedInterfaces,
                             Set<String> allAffectedInterfaces,
                             String sourceVersion, String targetVersion) {
-        
+
         List<ImpactAnalysisDTO.ChangedMethodImpact> changedMethodImpacts = new ArrayList<>();
-        
+
         for (String changedMethod : changedMethods) {
             ImpactAnalysisDTO.ChangedMethodImpact impact = new ImpactAnalysisDTO.ChangedMethodImpact();
             impact.setFullMethodName(changedMethod);
-            
+
             String[] parts = parseFullMethodName(changedMethod);
             impact.setClassName(parts[0]);
             impact.setMethodName(parts[1]);
-            
-            Set<String> interfaces = affectedInterfaces.getOrDefault(changedMethod, Collections.emptySet());
-            for (String iface : interfaces) {
+
+            Map<String, Integer> interfaces = affectedInterfaces.getOrDefault(changedMethod, Collections.emptyMap());
+            for (Map.Entry<String, Integer> entry : interfaces.entrySet()) {
+                String iface = entry.getKey();
+                int hop = entry.getValue();
                 ImpactAnalysisDTO.AffectedInterface affectedInterface = new ImpactAnalysisDTO.AffectedInterface();
                 affectedInterface.setFullMethodName(iface);
 
@@ -659,13 +802,16 @@ public class BranchDiffAnalyzer {
                 affectedInterface.setClassName(ifaceParts[0]);
                 affectedInterface.setInterfaceName(ifaceParts[1]);
                 affectedInterface.setHttpMethod(inferHttpMethod(iface, targetVersion));
-                
+                affectedInterface.setCallDepth(hop);
+                affectedInterface.setRiskLevel(hopToRiskLevel(hop));
+                affectedInterface.setCrossPackage(isCrossPackage(changedMethod, iface));
+
                 impact.getAffectedInterfaces().add(affectedInterface);
             }
-            
+
             changedMethodImpacts.add(impact);
         }
-        
+
         result.setChangedMethods(changedMethodImpacts);
         result.setAffectedInterfaces(new ArrayList<>(allAffectedInterfaces));
         result.setTotalChangedMethods(changedMethods.size());
@@ -733,13 +879,13 @@ public class BranchDiffAnalyzer {
     private void saveAnalysisResults(String analysisId, String repositoryId,
                                     String sourceBranch, String targetBranch,
                                     Set<String> changedMethods,
-                                    Map<String, Set<String>> affectedInterfaces) {
-        
+                                    Map<String, Map<String, Integer>> affectedInterfaces) {
+
         List<ImpactAnalysisResult> results = new ArrayList<>();
         LocalDateTime now = LocalDateTime.now();
-        
+
         for (String changedMethod : changedMethods) {
-            Set<String> interfaces = affectedInterfaces.getOrDefault(changedMethod, Collections.emptySet());
+            Map<String, Integer> interfaces = affectedInterfaces.getOrDefault(changedMethod, Collections.emptyMap());
             
             if (interfaces.isEmpty()) {
                 ImpactAnalysisResult r = new ImpactAnalysisResult();
@@ -755,7 +901,7 @@ public class BranchDiffAnalyzer {
                 r.setAnalysisTime(now);
                 results.add(r);
             } else {
-                for (String iface : interfaces) {
+                for (String iface : interfaces.keySet()) {
                     ImpactAnalysisResult r = new ImpactAnalysisResult();
                     r.setAnalysisId(analysisId);
                     r.setRepositoryId(repositoryId);
@@ -908,13 +1054,13 @@ public class BranchDiffAnalyzer {
             
             log.info("提取到修改的方法数量: {}", changedMethods.size());
             
-            Map<String, Set<String>> affectedInterfaces = new HashMap<>();
+            Map<String, Map<String, Integer>> affectedInterfaces = new HashMap<>();
             Set<String> allAffectedInterfaces = new HashSet<>();
-            
+
             for (String changedMethod : changedMethods) {
-                Set<String> interfaces = traceToHttpInterfaces(changedMethod, version);
+                Map<String, Integer> interfaces = traceToHttpInterfaces(changedMethod, version);
                 affectedInterfaces.put(changedMethod, interfaces);
-                allAffectedInterfaces.addAll(interfaces);
+                allAffectedInterfaces.addAll(interfaces.keySet());
             }
             
             buildResult(result, changedMethods, affectedInterfaces, allAffectedInterfaces, version, version);
